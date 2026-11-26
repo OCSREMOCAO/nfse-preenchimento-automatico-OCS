@@ -2,18 +2,34 @@
  // ==UserScript==
  // @name         NFS-e - Preenchimento Automático OCS
  // @namespace    nfse-automacao-local
- // @version      3.4.1
+ // @version      3.5.27
  // @author       Tarcísio Silveira
- // @description  Pessoas, municípios, tributação, ISSQN, NBS, PIS/COFINS, retenção, alíquota Simples e painel superior de sucesso
+ // @description  Painel flutuante de emissão assistida, preenchimento sequencial e revisão obrigatória; mantém automações OCS
  // @match        https://www.nfse.gov.br/EmissorNacional/*
  // @match        https://nfse.gov.br/EmissorNacional/*
  // @run-at       document-idle
+ // @require      https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js
+ // @require      https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js
+ // @homepageURL  https://github.com/OCSREMOCAO/nfse-preenchimento-automatico-OCS
+ // @supportURL   https://github.com/OCSREMOCAO/nfse-preenchimento-automatico-OCS/issues
+ // @updateURL    https://raw.githubusercontent.com/OCSREMOCAO/nfse-preenchimento-automatico-OCS/main/nfse-automatico.OCS.user.js
+ // @downloadURL  https://raw.githubusercontent.com/OCSREMOCAO/nfse-preenchimento-automatico-OCS/main/nfse-automatico.OCS.user.js
  // @grant        none
  // ==/UserScript==
 
 
 (function () {
   'use strict';
+  const CHAVE_MODO_OCS = 'ocs_nfse_modo_3515';
+  const lerModoOCS = () => localStorage.getItem(CHAVE_MODO_OCS) || 'full';
+  // Reativação explícita, inclusive quando todas as rotinas estão suspensas.
+  document.addEventListener('keydown', e => {
+    if (e.altKey && e.shiftKey && e.code === 'KeyO' && !e.repeat && lerModoOCS() === 'closed') {
+      e.preventDefault(); localStorage.setItem(CHAVE_MODO_OCS, 'full'); location.reload();
+    }
+  });
+  if (lerModoOCS() === 'closed') return;
+
 
   const REGIME =
     'Regime de apuração dos tributos federais e municipal pelo Simples Nacional';
@@ -44,6 +60,8 @@
 
   function atualizarInput(campo, valor) {
     if (!campo) return;
+
+    if (campo.value === valor) return; // Não dispara nova consulta para a mesma competência.
 
     const setter = Object.getOwnPropertyDescriptor(
       HTMLInputElement.prototype,
@@ -153,11 +171,12 @@
 
       if (!opcao) continue;
 
+      if (select.value === opcao.value) return;
       select.value = opcao.value;
-      select.dispatchEvent(new Event('change', { bubbles: true }));
-
       if (window.jQuery) {
         window.jQuery(select).trigger('chosen:updated').trigger('change');
+      } else {
+        select.dispatchEvent(new Event('change', { bubbles: true }));
       }
 
       console.log('[NFS-e] Regime selecionado.');
@@ -207,63 +226,105 @@
   // ETAPA 2 - MUNICÍPIOS
   // =====================================
 
+  // Controle único: impede que duas cidades disputem os campos dependentes.
+  let selecaoMunicipalEmAndamento = false;
+
+  function municipioConfirmado(municipio) {
+    const campo = localizarMunicipio();
+    return !!campo && normalizar(obterSelecionado(campo)) === normalizar(municipio.busca);
+  }
+
   async function selecionarMunicipio(municipio) {
     const select = localizarMunicipio();
     if (!select) return false;
+    if (municipioConfirmado(municipio)) return true;
 
     const alvo = normalizar(municipio.busca);
+    for (let rodada = 0; rodada < 3; rodada++) {
+      if (window.jQuery && window.jQuery(select).data('select2')) {
+        window.jQuery(select).select2('open');
+      } else {
+        select.parentElement?.querySelector('.select2-selection')?.click();
+      }
 
-    if (normalizar(obterSelecionado(select)) === alvo) return true;
+      let pesquisa = null;
+      for (let i = 0; i < 15; i++) {
+        pesquisa = document.querySelector('.select2-container--open .select2-search__field');
+        if (pesquisa) break;
+        await esperar(150);
+      }
+      if (!pesquisa) continue;
+      atualizarInput(pesquisa, municipio.busca.split('/')[0]);
+      if (window.jQuery) window.jQuery(pesquisa).trigger('keyup');
 
-    if (window.jQuery && window.jQuery(select).data('select2')) {
-      window.jQuery(select).select2('open');
-    } else {
-      select.parentElement?.querySelector('.select2-selection')?.click();
+      for (let i = 0; i < 35; i++) {
+        if (municipioConfirmado(municipio)) return true;
+        const opcoes = [...document.querySelectorAll(
+          '.select2-container--open .select2-results__option--selectable'
+        )];
+        const opcao = opcoes.find(item => normalizar(item.textContent) === alvo);
+        if (opcao) {
+          opcao.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
+          await esperar(300);
+          if (municipioConfirmado(municipio)) return true;
+          if (opcao.isConnected) opcao.click();
+          await esperar(350);
+          if (municipioConfirmado(municipio)) return true;
+          break;
+        }
+        await esperar(200);
+      }
     }
+    return municipioConfirmado(municipio);
+  }
 
-    await esperar(300);
+  async function esperarCodigoNacional(municipio, limiteMs = 14000) {
+    const inicio = Date.now();
+    while (Date.now() - inicio < limiteMs) {
+      if (!municipioConfirmado(municipio)) return false;
+      if (identificarCodigo(textoTributacao(localizarTributacao()))) return true;
+      await esperar(250);
+    }
+    return false;
+  }
 
-    const pesquisa = document.querySelector(
-      '.select2-container--open .select2-search__field'
-    );
+  async function preencherServicoMunicipio(municipio, informar) {
+    const aviso = mensagem => {
+      console.log('[NFS-e] ' + mensagem);
+      if (typeof informar === 'function') informar(mensagem);
+    };
+    if (!municipioConfirmado(municipio)) return false;
 
-    if (!pesquisa) return false;
+    for (let tentativa = 1; tentativa <= 3; tentativa++) {
+      if (!municipioConfirmado(municipio)) return false;
+      aviso('Aguardando tributação nacional (tentativa ' + tentativa + '/3)...');
+      // Aguarda a carga das opções antes de tentar selecionar.
+      const local = localizarTributacao();
+      if (!identificarCodigo(textoTributacao(local))) {
+        await preencherTributacao(false);
+      }
+      const nacionalOK = await esperarCodigoNacional(municipio, 12000);
+      if (!nacionalOK) {
+        await esperar(600);
+        continue;
+      }
 
-    atualizarInput(pesquisa, municipio.busca.split('/')[0]);
-
-    for (let tentativa = 0; tentativa < 30; tentativa++) {
-      await esperar(200);
-
-      const opcoes = [...document.querySelectorAll(
-        '.select2-container--open .select2-results__option--selectable'
-      )];
-
-      const opcao = opcoes.find(item =>
-        normalizar(item.textContent) === alvo
-      );
-
-      if (!opcao) continue;
-
-      opcao.dispatchEvent(new MouseEvent('mouseup', {
-        bubbles: true,
-        cancelable: true,
-        view: window
-      }));
-
-      await esperar(350);
-
-      if (normalizar(obterSelecionado(select)) === alvo) {
+      aviso('Código nacional confirmado. Aguardando complementar...');
+      const complementarOK = await preencherComplementarMunicipal(municipio);
+      if (complementarOK && municipioConfirmado(municipio)) {
+        aviso('Município, código nacional e complementar confirmados.');
+        await preencherNBS();
+        marcarNaoISSQN(true);
         return true;
       }
-
-      if (opcao.isConnected) {
-        opcao.click();
-        await esperar(250);
-      }
-
-      return normalizar(obterSelecionado(select)) === alvo;
+      // O portal pode substituir o select Chosen após a resposta assíncrona.
+      // Uma nova tentativa consulta os elementos atuais, sem reutilizar referências antigas.
+      aviso('Complementar ainda não confirmado; nova tentativa automática...');
+      await esperar(1000);
     }
-
+    await preencherNBS();
+    marcarNaoISSQN(true);
+    aviso('Não foi possível confirmar o complementar. Confira antes de avançar.');
     return false;
   }
 
@@ -320,37 +381,27 @@
       `;
 
       botao.addEventListener('click', async () => {
+        if (selecaoMunicipalEmAndamento) return;
+        selecaoMunicipalEmAndamento = true;
+        const botoes = [...grupo.querySelectorAll('button')];
+        botoes.forEach(b => { b.disabled = true; b.style.opacity = '0.65'; });
         status.textContent = 'Selecionando ' + municipio.busca + '...';
-        botao.disabled = true;
-
         try {
           const sucesso = await selecionarMunicipio(municipio);
-
           if (!sucesso) {
-            status.textContent = 'Não foi possível confirmar o município.';
+            status.textContent = 'Não foi possível confirmar o município. Tente novamente.';
             return;
           }
-
-          grupo.querySelectorAll('button').forEach(b => {
-            b.style.background = 'white';
-            b.style.color = '#334155';
-          });
-
+          botoes.forEach(b => { b.style.background = 'white'; b.style.color = '#334155'; });
           botao.style.background = '#40549a';
           botao.style.color = 'white';
-
-          status.textContent = 'Município selecionado: ' + municipio.busca;
-
-          await preencherTributacao(false);
-          const okComplementar = await preencherComplementarMunicipal(municipio);
-          await preencherNBS();
-          marcarNaoISSQN(true);
-
-          status.textContent = okComplementar
-            ? 'Município e complementar confirmados.'
-            : 'Município selecionado. Confira o complementar.';
+          await preencherServicoMunicipio(municipio, mensagem => { status.textContent = mensagem; });
+        } catch (erro) {
+          console.error('[NFS-e] Erro na seleção municipal:', erro);
+          status.textContent = 'Erro ao preencher. Confira os campos e tente novamente.';
         } finally {
-          botao.disabled = false;
+          selecaoMunicipalEmAndamento = false;
+          botoes.forEach(b => { b.disabled = false; b.style.opacity = '1'; });
         }
       });
 
@@ -371,6 +422,7 @@
       }
     } else {
       document.body.appendChild(painel);
+
     }
   }
 
@@ -507,68 +559,50 @@
   }
 
   async function preencherTributacao(manual = false) {
-    if (tributacaoEmAndamento) return;
-
-    const local = localizarTributacao();
-
-    if (!local.select && !local.gatilho) {
-      alterarStatusCodigo('Campo de tributação não localizado.');
-      return;
+    if (tributacaoEmAndamento) {
+      for (let i = 0; i < 60 && tributacaoEmAndamento; i++) await esperar(200);
+      return identificarCodigo(textoTributacao(localizarTributacao()));
     }
-
-    const atual = textoTributacao(local);
-
-    if (identificarCodigo(atual)) {
-      alterarStatusCodigo('Código 07.09.01 já selecionado.');
-      return;
-    }
-
-    if (!manual && atual && !/selecione|^\s*$/i.test(atual)) {
-      alterarStatusCodigo('Outro código já selecionado. Não alterado.');
-      return;
-    }
-
     tributacaoEmAndamento = true;
-
     try {
-      alterarStatusCodigo('Pesquisando código 07.09.01...');
-
-      if (local.select) {
-        const opcao = [...local.select.options].find(item =>
-          identificarCodigo(item.textContent)
-        );
-
-        if (opcao) {
-          local.select.value = opcao.value;
-
-          if (window.jQuery) {
-            window.jQuery(local.select).trigger('change');
-          } else {
-            local.select.dispatchEvent(new Event('change', { bubbles: true }));
-          }
-
-          await esperar(300);
-
-          if (identificarCodigo(textoTributacao(local))) {
-            alterarStatusCodigo('Código 07.09.01 selecionado.');
-            return;
+      for (let rodada = 0; rodada < 3; rodada++) {
+        const local = localizarTributacao();
+        if (!local.select && !local.gatilho) {
+          await esperar(400);
+          continue;
+        }
+        const atual = textoTributacao(local);
+        if (identificarCodigo(atual)) return true;
+        if (!manual && atual && !/selecione|^\s*$/i.test(atual)) {
+          alterarStatusCodigo('Outro código nacional selecionado; preservado.');
+          return false;
+        }
+        if (local.select && !local.select.disabled) {
+          const opcoes = [...local.select.options].filter(item =>
+            item.value && identificarCodigo(item.textContent)
+          );
+          if (opcoes.length === 1) {
+            local.select.value = opcoes[0].value;
+            if (window.jQuery) {
+              window.jQuery(local.select).trigger('change');
+            } else {
+              local.select.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+            for (let i = 0; i < 16; i++) {
+              if (identificarCodigo(textoTributacao(localizarTributacao()))) return true;
+              await esperar(200);
+            }
           }
         }
+        if (await procurarCodigo(local, 'varri')) return true;
+        if (await procurarCodigo(local, CODIGO)) return true;
+        await esperar(650);
       }
-
-      let sucesso = await procurarCodigo(local, 'varri');
-
-      if (!sucesso) {
-        sucesso = await procurarCodigo(local, CODIGO);
-      }
-
-      if (sucesso) {
-        alterarStatusCodigo('Código 07.09.01 selecionado!');
-      } else {
-        alterarStatusCodigo('Não foi possível selecionar automaticamente.');
-      }
+      alterarStatusCodigo('Código nacional não confirmado.');
+      return false;
     } catch (erro) {
-      console.error('[NFS-e]', erro);
+      console.error('[NFS-e] Erro na tributação:', erro);
+      return false;
     } finally {
       tributacaoEmAndamento = false;
     }
@@ -630,10 +664,10 @@
           if (selecionadoConfere(select, chosen)) return true;
 
           select.value = opcoes[0].value;
-          select.dispatchEvent(new Event('change', { bubbles: true }));
-
           if (window.jQuery) {
-            window.jQuery(select).trigger('chosen:updated').trigger('change');
+            window.jQuery(select).trigger('change').trigger('chosen:updated');
+          } else {
+            select.dispatchEvent(new Event('change', { bubbles: true }));
           }
 
           await esperar(250);
@@ -1570,6 +1604,747 @@
     setTimeout(rodar, 2500);
   }
 
+
+  // =====================================
+  // PAINEL OCS - FLUXO AUTOMÁTICO ATÉ REVISÃO
+  // =====================================
+  // Os dados ficam apenas nesta aba (sessionStorage). Não emite NFS-e.
+  const CHAVE_FLUXO = 'ocs_nfse_fluxo_352';
+  const ID_PAINEL_RAPIDO = 'ocs-nfse-rapido';
+  let fluxoExecutando = false;
+  let fluxoAgendado = false;
+  let fluxoCancelado = false;
+
+  function lerFluxo() {
+    try { return JSON.parse(sessionStorage.getItem(CHAVE_FLUXO) || 'null'); }
+    catch (_) { return null; }
+  }
+  function salvarFluxo(dados) {
+    sessionStorage.setItem(CHAVE_FLUXO, JSON.stringify(dados));
+  }
+  const CHAVE_PROGRESSO = 'ocs_nfse_progresso_352';
+  function progressoOCS(n, texto, erro=false){
+    const estado={n,texto,erro}; sessionStorage.setItem(CHAVE_PROGRESSO,JSON.stringify(estado));
+    renderProgressoOCS(estado);
+  }
+  function renderProgressoOCS(e){
+    if(!e){try{e=JSON.parse(sessionStorage.getItem(CHAVE_PROGRESSO)||'null');}catch{}}
+    e=e||{n:0,texto:'Aguardando dados'};
+    const p=document.getElementById(ID_PAINEL_RAPIDO);if(!p)return;
+    const b=p.querySelector('[data-ocs="progresso"]'), t=p.querySelector('[data-ocs="progressoTexto"]');
+    if(b){b.value=e.n;b.style.accentColor=e.erro?'#b91c1c':'#334c8e';}if(t)t.textContent=e.n+'% · '+e.texto;
+  }
+  function mensagemFluxo(mensagem, tipo = 'info') {
+    const el = document.querySelector('#' + ID_PAINEL_RAPIDO + ' [data-ocs="status"]');
+    if (el) {
+      el.textContent = mensagem;
+      el.style.color = tipo === 'erro' ? '#b91c1c' : tipo === 'ok' ? '#166534' : '#334155';
+    }
+    if(tipo==='erro'){let e;try{e=JSON.parse(sessionStorage.getItem(CHAVE_PROGRESSO)||'null');}catch{} progressoOCS(e?.n||0,mensagem,true);}
+    console.log('[NFS-e OCS]', mensagem);
+  }
+  function pararFluxo(mensagem) {
+    const f = lerFluxo();
+    if (f) salvarFluxo({ ...f, ativo: false, erro: mensagem });
+    mensagemFluxo(mensagem, 'erro');
+  }
+  function campoPorNome(termos, seletor = 'input,textarea') {
+    const candidatos = [...document.querySelectorAll(seletor)]
+      .filter(el => !el.closest('#' + ID_PAINEL_RAPIDO) && !el.disabled && !el.readOnly && el.getClientRects().length && el.type !== 'hidden');
+    const normalizados = termos.map(normalizar);
+    const correspondentes = candidatos.filter(el => {
+      const rotulos = el.labels ? [...el.labels].map(l => l.textContent).join(' ') : '';
+      const texto = normalizar([el.id, el.name, el.placeholder, el.getAttribute('aria-label'), rotulos].join(' '));
+      return normalizados.some(t => texto.includes(t));
+    });
+    return correspondentes.length === 1 ? correspondentes[0] : null;
+  }
+  function preencherCampo(campo, valor) {
+    if (!campo || campo.disabled || campo.readOnly) return false;
+    const proto = campo.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (setter) setter.call(campo, String(valor)); else campo.value = String(valor);
+    campo.dispatchEvent(new Event('input', { bubbles: true }));
+    campo.dispatchEvent(new Event('change', { bubbles: true }));
+    campo.dispatchEvent(new Event('blur', { bubbles: true }));
+    return String(campo.value).trim() === String(valor).trim();
+  }
+  function selecionarRadioPorRotulo(termos, valor) {
+    const alvos = [...document.querySelectorAll('input[type="radio"]')].filter(r => {
+      const rotulos = r.labels ? [...r.labels].map(l => l.textContent).join(' ') : '';
+      return termos.some(t => normalizar(rotulos).includes(normalizar(t))) && normalizar(rotulos).includes(normalizar(valor));
+    });
+    if (alvos.length === 1) { if (!alvos[0].checked) alvos[0].click(); return alvos[0].checked; }
+    return false;
+  }
+  function proximoSeguro() {
+    if (/\/DPS\/(Pessoas|Servico|Tributacao)(?:\/|$)/.test(location.pathname)) {
+      const b=document.getElementById('btnAvancar');
+      if(b && !b.disabled && b.getAttribute('aria-disabled')!=='true' && b.getClientRects().length && normalizar(b.textContent || b.value).trim().startsWith('avancar')) return b;
+    }
+    const candidatos = [...document.querySelectorAll('button, input[type="submit"], a')].filter(el => {
+      if (el.closest('#' + ID_PAINEL_RAPIDO) || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+      if (el.offsetWidth === 0 && el.offsetHeight === 0) return false;
+      const texto = normalizar([el.textContent, el.value, el.title].join(' ')).trim();
+      // Nunca permitir ações de emissão, confirmação ou conclusão.
+      if (/emitir|gerar|finalizar|confirmar|enviar|assinar|salvar/.test(texto)) return false;
+      return /^(avancar|proximo|continuar|avancar para servico|avancar para valores)(\s*[›»>→])?$/.test(texto);
+    });
+    return candidatos.length === 1 ? candidatos[0] : null;
+  }
+  async function avancarEtapa(caminhoEsperado) {
+    const botao = proximoSeguro();
+    if (!botao) { pararFluxo('Não localizei um único botão seguro de Avançar. Avance manualmente para continuar.'); return false; }
+    const anterior = location.pathname;
+    mensagemFluxo('Avançando para a próxima etapa...');
+    salvarFluxo({...lerFluxo(),etapa:caminhoEsperado});
+    botao.click();
+    for (let i = 0; i < 36; i++) {
+      if (fluxoCancelado) return false;
+      await esperar(250);
+      if (location.pathname.includes(caminhoEsperado)) return true;
+      if (location.pathname !== anterior) return true;
+    }
+    // Alguns formulários validam sem navegar: não insistir no clique.
+    pararFluxo('O portal não avançou. Verifique mensagens de validação e avance manualmente.');
+    return false;
+  }
+  function mesOCS(){const d=new Date();return d.getFullYear()+'-'+(d.getMonth()+1);}
+  function taxasOCS(){try{const t=JSON.parse(localStorage.getItem('ocs_taxas_351')||'{}');return t.mes===mesOCS()?t:{mes:mesOCS(),iss:{}};}catch{return {mes:mesOCS(),iss:{}};}}
+  function obterDadosPainel() {
+    const p=document.getElementById(ID_PAINEL_RAPIDO);
+    const v=k=>p.querySelector('[data-ocs="'+k+'"]')?.value?.trim()||'';
+    const itens=[...p.querySelectorAll('[data-item]')].map(r=>{const get=k=>r.querySelector('[data-k="'+k+'"]')?.value||'';return {tipo:get('tipo'),quantidade:Number(get('q')),endereco:get('end').trim(),unitario:get('unit'),dias:get('dias'),livre:get('livre').trim()};});
+    const br=n=>n.toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});
+    const descricao=itens.map(i=>{const fim=` (${i.endereco}), VALOR UNITÁRIO R$ ${br(Number.isFinite(numeroValor(i.unitario))?numeroValor(i.unitario):0)}.`;switch(i.tipo){case 'remocao':return `PRESTAÇÃO DE SERVIÇO DE REMOÇÃO DE ENTULHO COM CAÇAMBAS ESTACIONÁRIAS.\nQUANTIDADE (${i.quantidade}) VIAGEM(NS) DE ENTULHO`+fim;case 'renovacao':return `RENOVAÇÃO DO PERÍODO DE LOCAÇÃO DE CAÇAMBAS ESTACIONÁRIAS. QUANTIDADE (${i.quantidade}) CAÇAMBA(S),`+fim;case 'perdida':return `COBRANÇA REFERENTE À VIAGEM PERDIDA. QUANTIDADE (${i.quantidade}) VIAGEM(NS)`+fim;case 'danificada':return `COBRANÇA REFERENTE À CAÇAMBA ESTACIONÁRIA DANIFICADA. QUANTIDADE (${i.quantidade}) CAÇAMBA(S)`+fim;default:return i.livre;}}).join('\n\n');
+    const centavos=itens.reduce((a,i)=>a+(Number.isFinite(i.quantidade)?i.quantidade:0)*Math.round((Number.isFinite(numeroValor(i.unitario))?numeroValor(i.unitario):0)*100),0);
+    return {preservarEnderecoPortal:p.dataset.importacaoOficial==='1',documento:v('documento').replace(/\D/g,''),tomador:v('tomador'),endCadastro:Object.fromEntries(camposEnderecoOCS.map(([k])=>[k,v('cad-'+k)])),municipio:v('municipio'),itens,descricao,valor:br(centavos/100),iss:p.querySelector('[data-ocs="iss"]').checked,taxaISS:v('taxaISS'),simples:v('simples'),mes:mesOCS(),};
+  }
+  function numeroValor(texto) {
+    const s = String(texto).replace(/[^\d,.]/g, '').trim();
+    if (!s) return NaN;
+    const n = s.includes(',') ? Number(s.replace(/\./g, '').replace(',', '.')) : Number(s);
+    return Number.isFinite(n) ? n : NaN;
+  }
+  function formatarMoedaCampo(campo, numero) {
+    const atual = campo.value || '';
+    // Usa formato já apresentado pelo portal quando possível.
+    return /,/.test(atual) || /money|moeda|valor/i.test(campo.className)
+      ? numero.toFixed(2).replace('.', ',') : numero.toFixed(2);
+  }
+  async function preencherNumeroSeguro(c,n){
+    if(!c||!Number.isFinite(n))return false;
+    for(const v of [n.toFixed(2).replace('.',','),String(Math.round(n*100)),n.toFixed(2)]){
+      if(Math.abs(numeroValor(c.value)-n)<0.005)return true;
+      preencherCampo(c,''); preencherCampo(c,v); await esperar(350);
+      if(Math.abs(numeroValor(c.value)-n)<0.005)return true;
+    }
+    return false;
+  }
+  function validarDados(d){
+    if(![11,14].includes(d.documento.length))return 'Informe CPF/CNPJ válido.';
+    if(!MUNICIPIOS.some(m=>m.busca===d.municipio))return 'Selecione o município.';
+    if(!d.itens.length||d.itens.some(i=>!Number.isInteger(i.quantidade)||i.quantidade<1||!(numeroValor(i.unitario)>0)||(i.tipo==='personalizada'?!i.livre:!i.endereco)))return 'Confira quantidade, valor, endereço/descrição de cada item.';
+    if(!(numeroValor(d.simples)>0&&numeroValor(d.simples)<=100))return 'Informe a alíquota do Simples vigente.';
+    if(d.iss&&!(numeroValor(d.taxaISS)>0&&numeroValor(d.taxaISS)<=100))return 'Informe a alíquota de ISS vigente.';
+    return '';
+  }
+  function interpretarPedidoOCS(linhas){
+    const texto=linhas.join('\n');
+    const cab=texto.split(/INFORMA[CÇ][ÕO]ES DO PEDIDO/i)[0];
+    const campo=re=>cab.match(re)?.[1]?.trim()||'';
+    const id=campo(/N\s*[º°o.]?\s*Pedido\s*:?\s*([\d.]+\.[A-Z0-9]+)/i);
+    const documento=campo(/CPF\s*\/\s*CNPJ\s*:\s*([\d.\/-]+)/i).replace(/\D/g,'');
+    const nome=campo(/^Nome\s*:\s*(.+)$/im);
+    const endereco=campo(/^Endere[cç]o\s*:\s*(.+)$/im);
+    const total=campo(/Total\s*\(\s*R\$\s*\)\s*:?\s*R\$\s*([\d.,]+)/i);
+    const m=MUNICIPIOS.find(m=>normalizar(endereco).replace(/\s*-\s*sp$/i,'').endsWith(normalizar(m.busca.split('/')[0])));
+    if(!id||![11,14].includes(documento.length)||!nome||!endereco||!m||!(numeroValor(total)>0))throw Error('Cabeçalho do pedido incompleto ou município não suportado.');
+    const tabela=texto.split(/Itens do Pedido/i)[1]?.split(/ORIENTA[CÇ][ÕO]ES GERAIS/i)[0];
+    if(!tabela)throw Error('Tabela do pedido não localizada.');
+    const itens=[];let desconto=false;
+    for(const l of tabela.split('\n')){
+      const d=l.match(/^Desconto\s*\(\s*-\s*R\s*\$\s*\)\s*R\s*\$\s*([\d.,]+)\s*$/i);
+      if(d){desconto=true;if(numeroValor(d[1])!==0)throw Error('Pedido com desconto: confira manualmente.');continue;}
+      if(/^Subtotal|^Total\s*\(|^Descri[cç][aã]o/i.test(l))continue;
+      const r=l.match(/^Ca[cç]amba\s+\d+(?:[,.]\d+)?\s*m[³3]\s+.*?\s+(\d+(?:[,.]\d+)?)\s+R\$\s*([\d.,]+)\s+R\$\s*([\d.,]+)$/i);
+      if(!r){if(/R\$\s*\d/.test(l))throw Error('Item do pedido não reconhecido: '+l);continue;}
+      const q=numeroValor(r[1]),u=numeroValor(r[2]),t=numeroValor(r[3]);
+      if(!Number.isInteger(q)||q<1||!(u>0)||Math.abs(q*u-t)>0.005)throw Error('Quantidade ou valor divergente no pedido.');
+      const anterior=itens.find(i=>numeroValor(i.unitario)===u);if(anterior)anterior.quantidade+=q;else itens.push({tipo:'remocao',endereco,quantidade:q,unitario:r[2]});
+    }
+    if(!desconto||!itens.length||Math.abs(itens.reduce((n,i)=>n+i.quantidade*numeroValor(i.unitario),0)-numeroValor(total))>0.005)throw Error('Total ou desconto do pedido não confirmado.');
+    // O comprovante não distingue endereço cadastral do local do serviço e pode omitir CEP.
+    // Nunca usar esse endereço como cadastro oficial automaticamente.
+    return {id,documento,nome,municipio:m.busca,itens,total,endCadastro:{},tipoDocumento:'pedido'};
+  }
+  function interpretarFaturaOCS(texto,tipo){
+    const linhas=texto.normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g,'').replace(/[‐‑‒–—−]/g,'-').replace(/[^\S\n]+/g,' ').split(/\n/).map(x=>x.trim()).filter(Boolean);
+    const pedido=linhas.some(l=>/COMPROVANTE\s+DO\s+PEDIDO/i.test(l));
+    if(tipo==='pedido'&&!pedido)throw Error('Selecione um comprovante de pedido.');
+    if(tipo==='fatura'&&pedido)throw Error('Use o botão Importar pedido.');
+    if(pedido)return interpretarPedidoOCS(linhas);
+    const campo=(re)=>linhas.map(x=>x.match(re)).find(Boolean)?.[1]?.trim()||'';
+    const id=campo(/^FATURA\s+N\s*[º°o.]?\s*(\S+)/i), documento=campo(/^CPF\s*\/\s*CNPJ\s*:\s*([\d.\/-]+)/i).replace(/\D/g,'');
+    const nome=campo(/^Cliente\s*:\s*(.+)/i);
+    // NFKC e remoção de marcas combinantes apenas para localizar o rótulo.
+    const cabecalho=linhas.join(' ').split(/DETALHES\s+DA\s+FATURA|LISTA\s+DE\s+ITENS|\bPedido\s+\d/i)[0];
+    const rotulo=/E\s*n\s*d\s*e\s*r\s*e\s*[cç]\s*o\s*:/i;
+    const pos=cabecalho.match(rotulo);
+    const end=pos?cabecalho.slice(pos.index+pos[0].length).trim():'';
+    const a=end.match(/^(.+?),\s*([^,]+?),\s*((?:\d\s*){5}-?\s*(?:\d\s*){3})\s*[-,/]\s*([^,;/]+?)\s*[-,/]\s*SP\b/i);
+    const total=campo(/^Total\s*\(\s*R\$\s*\)\s*:\s*R\$\s*([\d.,]+)/i);
+    if(!id||![11,14].includes(documento.length)||!nome||!a||!(numeroValor(total)>0))throw Error('Cabeçalho da fatura incompleto: '+[!id?'número':'',![11,14].includes(documento.length)?'CPF/CNPJ':'',!nome?'cliente':'',!a?'endereço (texto lido: '+(end.slice(0,180)||'não localizado')+')':'',!(numeroValor(total)>0)?'total':''].filter(Boolean).join(', ')+'.');
+    const itens=[];let endereco='', municipio='', pedidoTotal=0, somaPedido=0, pendentes=[], ultimoSimples=null, tabela=false, observacao=false;
+    const fecharPedido=()=>{if(endereco&&Math.abs(somaPedido-pedidoTotal)>0.005)throw Error('Total do pedido divergente: itens R$ '+somaPedido.toFixed(2)+' / pedido R$ '+pedidoTotal.toFixed(2)+'.');};
+    for(const original of linhas){
+      const pedido=original.match(/^Pedido\s+\S+:\s*(.+?)\s+R\$\s*([\d.,]+)$/i);
+      if(pedido){fecharPedido();endereco=pedido[1];pedidoTotal=numeroValor(pedido[2]);somaPedido=0;pendentes=[];ultimoSimples=null;tabela=false;observacao=false;const m=MUNICIPIOS.find(m=>normalizar(endereco).endsWith(normalizar(m.busca.replace('/SP',' - SP'))));if(!m||municipio&&municipio!==m.busca)throw Error('Município não suportado ou pedidos em municípios diferentes.');municipio=m.busca;continue;}
+      if(/^C[ÁA]LCULOS$/i.test(original)){fecharPedido();break;}
+      if(!endereco)continue;
+      if(/^Descri[cç][aã]o\s+Vol/i.test(original)){tabela=true;continue;}
+      const desconto=original.match(/Desconto\s*\(-R\$\)\s*R\$\s*([\d.,]+)\s*$/i);
+      if(desconto&&numeroValor(desconto[1])!==0)throw Error('Fatura com desconto: confira manualmente.');
+      const l=desconto?original.slice(0,desconto.index).trim():original;
+      if(!l){if(desconto)observacao=true;continue;}
+      if(!tabela)continue;
+      const r=l.match(/^Caçamba\s+(?:[A-Z]{1,8}\s*-\s*\d+\s+)?\d+(?:[,.]\d+)?\s*m[³3]\s+.+?\s+(\d+(?:[,.]\d+)?)\s+R\$\s*([\d.,]+)\s+R\$\s*([\d.,]+)$/i);
+      const simples=!r&&!observacao?l.match(/^(?:(.+?)\s+)?(\d+(?:[,.]\d+)?)\s+R\$\s*([\d.,]+)\s+R\$\s*([\d.,]+)$/i):null;
+      if(r||simples){const v=r||simples, offset=r?0:1;const q=numeroValor(v[1+offset]),u=numeroValor(v[2+offset]),t=numeroValor(v[3+offset]);if(!Number.isInteger(q)||q<1||u<=0||Math.abs(q*u-t)>0.005)throw Error('Quantidade ou valor divergente.');
+        if(r){itens.push({tipo:'remocao',endereco,quantidade:q,unitario:v[2]});ultimoSimples=null;}
+        else{const titulo=[...pendentes,simples[1]].filter(Boolean).join(' ').trim();if(!titulo)throw Error('Item simples sem descrição identificada.');if(/^Caçamba\s+.*\bm3\b/i.test(titulo))throw Error('Formato de caçamba não reconhecido.');ultimoSimples={tipo:'personalizada',endereco,quantidade:q,unitario:v[3],livre:titulo+'\nQUANTIDADE: '+q+' · VALOR UNITÁRIO R$ '+v[3]+'\nLOCAL DO SERVIÇO: '+endereco};itens.push(ultimoSimples);}
+        pendentes=[];somaPedido+=t;continue;}
+      if(ultimoSimples){ultimoSimples.livre+='\n'+l;}else if(!itens.length||somaPedido===0){if(!/^COLETAS:|^A\/B\s*-|^Argamassa|^Cerâmicos|^Plástico/i.test(l))pendentes.push(l);}
+      if(desconto)observacao=true;
+    }fecharPedido();
+    if(!itens.length||Math.abs(itens.reduce((n,i)=>n+i.quantidade*numeroValor(i.unitario),0)-numeroValor(total))>0.005)throw Error('Itens não correspondem ao total da fatura.');
+    const agrupados=new Map();
+    for(const [idx,i] of itens.entries()){const chave=JSON.stringify([i.tipo,normalizar(i.endereco),numeroValor(i.unitario),i.tipo==='personalizada'?idx:null]);const anterior=agrupados.get(chave);if(anterior)anterior.quantidade+=i.quantidade;else agrupados.set(chave,{...i});}
+    return {id,documento,nome,municipio,itens:[...agrupados.values()],total,endCadastro:{CEP:a[3].replace(/\D/g,''),Logradouro:a[1].trim(),Numero:a[2].trim(),Municipio:a[4].trim()+'/SP'}};
+  }
+  async function lerPDFOCS(file,tipo){
+    if(!file||file.size>20*1024*1024)throw Error('Selecione um PDF de até 20 MB.');
+    const lib=globalThis.pdfjsLib;if(!lib)throw Error('Biblioteca PDF indisponível.');
+    if (!globalThis.pdfjsWorker?.WorkerMessageHandler) throw Error('Componente PDF não carregado pelo Tampermonkey. Reinstale o script.');
+    // PDF.js detecta o WorkerMessageHandler pré-carregado e usa o fake worker local.
+    lib.GlobalWorkerOptions.workerSrc='';
+    const pdf=await lib.getDocument({data:new Uint8Array(await file.arrayBuffer()),isEvalSupported:false}).promise;
+    try{const paginas=[];for(let n=1;n<=pdf.numPages;n++){const pg=await pdf.getPage(n),ct=await pg.getTextContent();const rows=[];for(const i of ct.items){if(!i.str?.trim())continue;const y=i.transform[5];let row=rows.find(r=>Math.abs(r.y-y)<2);if(!row){row={y,items:[]};rows.push(row);}row.items.push(i);}paginas.push(rows.sort((a,b)=>b.y-a.y).map(r=>r.items.sort((a,b)=>a.transform[4]-b.transform[4]).map(i=>i.str.trim()).join(' ')).join('\n'));}const texto=paginas.join('\n');try{return interpretarFaturaOCS(texto,tipo);}catch(e){const blob=new Blob([texto],{type:'text/plain;charset=utf-8'});const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download='diagnostico-fatura-OCS.txt';link.textContent='Baixar diagnóstico da leitura (TXT)';link.style.cssText='display:block;padding:8px;color:#233e78;text-decoration:underline';const area=document.querySelector('[data-ocs=progressoArea]');if(area){area.querySelector('[data-ocs-diagnostico]')?.remove();link.dataset.ocsDiagnostico='1';area.append(link);link.addEventListener('click',()=>setTimeout(()=>{URL.revokeObjectURL(url);link.remove();},1000),{once:true});}else URL.revokeObjectURL(url);throw e;}}finally{await pdf.destroy();}
+  }
+  function criarPainelRapido() {
+    if (document.getElementById(ID_PAINEL_RAPIDO)) return;
+    let f = lerFluxo();
+    if(location.pathname.includes('/DPS/Pessoas') && (!f?.ativo || f.etapa!=='iniciada')){sessionStorage.removeItem(CHAVE_FLUXO);sessionStorage.removeItem(CHAVE_PROGRESSO);f=null;}
+    const d = (location.pathname.includes("/DPS/Pessoas") && !f?.ativo ? {} : f?.dados) || {};
+    const painel = document.createElement('section');
+    painel.id = ID_PAINEL_RAPIDO;
+    painel.style.cssText = 'position:fixed;right:18px;top:100px;width:450px;max-width:calc(100vw - 24px);max-height:85vh;overflow:hidden;display:flex;flex-direction:column;z-index:2147483646;background:#fff;border:1px solid #b8c6dc;border-radius:12px;box-shadow:0 12px 35px #0003;font:13px Arial,sans-serif;color:#1e293b;';
+    painel.innerHTML = `
+      <div data-ocs="cabecalho" style="background:#334c8e;color:#fff;padding:12px;cursor:default;flex-shrink:0;display:flex;justify-content:space-between;align-items:center;user-select:none">
+        <strong>OCS <span class="ocs-subtitle">/ Emissão rápida</span> <small>3.5.27</small></strong><span class="ocs-window-actions"><button type="button" data-ocs="alternar" title="Minimizar" aria-label="Minimizar"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/></svg></button><button type="button" data-ocs="fechar" title="Fechar e suspender automação" aria-label="Fechar e suspender automação"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 6 12 12M18 6 6 18"/></svg></button></span>
+      </div>
+      <div data-ocs="progressoArea" style="padding:8px 12px;background:#f1f5f9;flex-shrink:0"><div data-ocs="progressoTexto" role="status" style="font-size:12px;margin-bottom:4px"></div><progress data-ocs="progresso" max="100" value="0" style="width:100%;height:12px;accent-color:#334c8e"></progress></div>
+      <div data-ocs="corpo" style="padding:12px;display:grid;gap:8px;min-height:0;overflow-y:auto;overflow-x:hidden;flex:1 1 auto;align-content:start">
+        <div style="grid-column:1/-1;display:flex;gap:8px;justify-content:flex-start;flex-wrap:wrap"><button type="button" data-ocs="importar" style="width:auto;min-width:0;padding:6px 12px;font-size:12px;background:#233e78;color:white">Importar fatura</button><button type="button" data-ocs="importarPedido" style="width:auto;min-width:0;padding:6px 12px;font-size:12px;background:#233e78;color:white">Importar pedido</button></div><input type="file" data-ocs="pdf" accept="application/pdf,.pdf" hidden><label>CPF / CNPJ<input data-ocs="documento" inputmode="numeric" autocomplete="off" style="width:100%;box-sizing:border-box;padding:8px" /></label>
+        <label>Razão social (somente se não localizada)<input data-ocs="tomador" autocomplete="off" style="width:100%;box-sizing:border-box;padding:8px" /></label>
+        <div data-ocs="endCadastro" style="display:grid;grid-template-columns:1fr 1fr;gap:6px"></div><label>Município do serviço<select data-ocs="municipio" style="width:100%;padding:8px"><option value="">Selecione...</option>
+          <option value="Diadema/SP">Diadema/SP</option><option value="São Bernardo do Campo/SP">São Bernardo do Campo/SP</option><option value="São Paulo/SP">São Paulo/SP</option></select></label>
+        <div data-ocs="itens"></div><button type="button" data-ocs="add">+ Adicionar serviço</button>
+        <label>Descrição gerada<textarea data-ocs="preview" readonly rows="5" style="width:100%"></textarea></label>
+        <strong data-ocs="total"></strong>
+        <label><input type="checkbox" data-ocs="iss"> Reter ISS pelo tomador</label>
+        <label data-ocs="issbox">Alíquota ISS (%)<input data-ocs="taxaISS" style="width:100%"></label>
+        <label>Alíquota Simples Nacional (%)<input data-ocs="simples" style="width:100%"></label>
+        <small>Alíquotas reaproveitadas apenas no mês atual. Confira os percentuais vigentes.</small>
+        <small data-ocs="codigo" style="background:#eff6ff;padding:8px;border-radius:5px">Tributação 07.09.01 · NBS 124033200</small>
+        <button type="button" data-ocs="iniciar" style="background:#334c8e;color:#fff;border:0;border-radius:6px;padding:11px;cursor:pointer;font-weight:bold">Iniciar preenchimento</button>
+        <button type="button" data-ocs="limpar">Limpar painel</button>
+        <button type="button" data-ocs="cancelar" style="background:#fff;border:1px solid #b8c6dc;border-radius:6px;padding:8px;cursor:pointer">Parar automação</button>
+        <div data-ocs="status" role="status" style="font-size:12px;line-height:1.5">Aguardando dados.</div>
+        <small style="color:#64748b">A emissão da nota nunca é acionada automaticamente. Confira todos os campos na revisão.</small>
+      </div>`;
+    const css=document.createElement('style');
+    css.id='ocs-modern-style';
+    css.textContent=`
+#ocs-nfse-rapido {font:14px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif!important;background:#f4f7fb!important;color:#172b4d!important;border:0!important;}
+#ocs-nfse-rapido * {box-sizing:border-box;}
+#ocs-nfse-rapido [hidden]{display:none!important;}
+#ocs-nfse-rapido [data-ocs="cabecalho"]{background:#233e78!important;padding:12px 20px!important;min-height:54px;}
+#ocs-nfse-rapido [data-ocs="cabecalho"] strong{font-size:16px;letter-spacing:.2px;}
+#ocs-nfse-rapido .ocs-subtitle{font-weight:500;color:#dbeafe;}
+#ocs-nfse-rapido [data-ocs="cabecalho"] small{font-size:11px;margin-left:8px;color:#c5d5f5;}
+#ocs-nfse-rapido .ocs-window-actions{display:flex;gap:6px;}
+#ocs-nfse-rapido .ocs-window-actions button{display:grid;place-items:center;width:34px;height:34px;padding:0!important;background:#ffffff18!important;color:white!important;border:0!important;}
+#ocs-nfse-rapido .ocs-window-actions button:hover{background:#ffffff35!important;}
+#ocs-nfse-rapido [data-ocs="fechar"]:hover{background:#b91c1c!important;}
+#ocs-nfse-rapido [data-ocs="corpo"]{padding:18px 22px!important;gap:12px!important;grid-template-columns:repeat(12,minmax(0,1fr))!important;}
+#ocs-nfse-rapido label{display:block;font-size:12px;font-weight:600;color:#475569;margin:0;min-width:0;}
+#ocs-nfse-rapido input:not([type=checkbox]),#ocs-nfse-rapido select,#ocs-nfse-rapido textarea{display:block;width:100%;min-width:0;min-height:36px;padding:7px 10px!important;margin-top:4px;border:1px solid #cbd5e1;border-radius:8px;font:14px system-ui,sans-serif;color:#172b4d;box-shadow:none;}
+#ocs-nfse-rapido input[readonly],#ocs-nfse-rapido textarea[readonly]{background:#e9eef5!important;color:#475569;}
+#ocs-nfse-rapido input[aria-invalid=true]{border:2px solid #b91c1c!important;}
+#ocs-nfse-rapido input:focus,#ocs-nfse-rapido select:focus,#ocs-nfse-rapido textarea:focus{outline:2px solid #93b4f2;outline-offset:1px;}
+#ocs-nfse-rapido button{border:1px solid #cbd5e1;border-radius:8px;background:white;color:#294575;padding:8px 12px;min-height:34px;font:600 13px system-ui,sans-serif;cursor:pointer;}
+#ocs-nfse-rapido button:disabled{opacity:.5;cursor:not-allowed;}
+#ocs-nfse-rapido [data-ocs="iniciar"]{background:#294b91!important;color:white!important;}
+#ocs-nfse-rapido [data-ocs="corpo"]> *{grid-column:span 4;}
+#ocs-nfse-rapido [data-ocs="corpo"]>label:has([data-ocs="documento"]){grid-column:span 3;}
+#ocs-nfse-rapido [data-ocs="corpo"]>label:has([data-ocs="tomador"]){grid-column:span 9;}
+#ocs-nfse-rapido [data-ocs="endCadastro"]{grid-template-columns:repeat(12,minmax(0,1fr))!important;gap:10px!important;background:white;padding:14px;border:1px solid #e2e8f0;border-radius:12px;}
+#ocs-nfse-rapido [data-ocs="endCadastro"]>label{grid-column:span 6;}
+#ocs-nfse-rapido [data-ocs="endCadastro"]>label:has([data-ocs="cad-CEP"]){grid-column:span 2;}
+#ocs-nfse-rapido [data-ocs="endCadastro"]>label:has([data-ocs="cad-Logradouro"]){grid-column:span 8;}
+#ocs-nfse-rapido [data-ocs="endCadastro"]>label:has([data-ocs="cad-Numero"]){grid-column:span 2;}
+#ocs-nfse-rapido [data-item]{grid-template-columns:repeat(12,minmax(0,1fr));gap:10px!important;background:white;border-radius:12px;padding:14px!important;}
+#ocs-nfse-rapido [data-item]>select{grid-column:1/-1;}
+#ocs-nfse-rapido [data-item]>label{grid-column:span 8;}
+#ocs-nfse-rapido [data-item]>label:has([data-k="q"]),#ocs-nfse-rapido [data-item]>label:has([data-k="unit"]){grid-column:span 2;}
+#ocs-nfse-rapido [data-item]>button{grid-column:1/-1;justify-self:end;color:#a32929;}
+#ocs-nfse-rapido [data-ocs="preview"]{min-height:85px;resize:vertical;}
+#ocs-nfse-rapido [data-ocs="progressoArea"]{padding:10px 22px!important;background:#e8eef9!important;}
+#ocs-nfse-rapido progress{height:7px!important;display:block;}
+#ocs-nfse-rapido[data-modo="mini"]{border-radius:50%!important;background:#294b91!important;box-shadow:0 5px 20px #142d6655!important;}
+#ocs-nfse-rapido [data-ocs="bolinha"]{width:52px;height:52px;border:0;background:#294b91;color:white;border-radius:50%;display:grid;place-items:center;padding:0;font-size:12px;letter-spacing:.3px;}
+@media(max-width:650px){#ocs-nfse-rapido [data-ocs="corpo"]{padding:12px!important;}#ocs-nfse-rapido [data-ocs="corpo"]>label,#ocs-nfse-rapido [data-ocs="corpo"]>button{grid-column:1/-1!important;}#ocs-nfse-rapido [data-ocs="endCadastro"]>label{grid-column:span 6!important;}#ocs-nfse-rapido [data-ocs="endCadastro"]>label:has([data-ocs="cad-Logradouro"]){grid-column:1/-1!important;}#ocs-nfse-rapido [data-item]>label{grid-column:1/-1!important;}}
+`;
+    if(!document.getElementById(css.id))document.head.append(css);
+    const bolinha=document.createElement('button');bolinha.type='button';bolinha.dataset.ocs='bolinha';bolinha.textContent='OCS';bolinha.title='Maximizar painel OCS';bolinha.setAttribute('aria-label','Maximizar painel OCS');painel.append(bolinha);
+    document.body.appendChild(painel);
+    const manterPainel=new MutationObserver(()=>{if(!painel.isConnected&&painel.dataset.ocsDescartado!=='1'&&/\/DPS\/(Pessoas|Servico|Tributacao)/.test(location.pathname)&&!document.getElementById(ID_PAINEL_RAPIDO))document.body.appendChild(painel);});
+    manterPainel.observe(document.body,{childList:true,subtree:true});
+    const el=k=>painel.querySelector('[data-ocs="'+k+'"]');
+    for(const k of ['tomador','documento','municipio'])el(k).value=d[k]||'';
+    el('tomador').readOnly=true;el('tomador').style.background='#eee';
+    for(const [k,rot] of camposEnderecoOCS){const l=document.createElement('label');l.textContent=rot;const marca=document.createElement('span');marca.dataset.obrigatorio='1';marca.style.color='#b91c1c';marca.textContent=' *';marca.hidden=!enderecoObrigatorioOCS(k);l.append(marca);const c=document.createElement('input');c.dataset.ocs='cad-'+k;c.style.cssText='width:100%;box-sizing:border-box;padding:6px;background:#eee';c.readOnly=true;c.value=d.endCadastro?.[k]||'';l.append(c);el('endCadastro').append(l);}
+    function mostrarEndereco(r){for(const [k] of camposEnderecoOCS){const c=el('cad-'+k),portal=campoEnderecoOCS(k);c.value=r.endCadastro?.[k]||'';c.readOnly=!enderecoEditavelOCS(portal);c.style.background=c.readOnly?'#eee':'white';}}
+    // Espelha permissões reais do portal, inclusive após atualização assíncrona do CEP.
+    let enderecoConsultado=false;
+    function destacarEndereco(){
+      const ativos=enderecoConsultado||!!d.endCadastro?.CEP;
+      const faltam=[];
+      for(const [k,rot] of camposEnderecoOCS){
+        const c=el('cad-'+k), obrigatorio=enderecoObrigatorioOCS(k);
+        c.parentElement.querySelector('[data-obrigatorio]').hidden=!obrigatorio;
+        c.setAttribute('aria-required',String(obrigatorio));
+        const falta=obrigatorio&&enderecoInvalidoOCS(k,c.value);
+        const alerta=ativos&&falta;
+        c.setAttribute('aria-invalid',String(alerta));
+        c.style.border=alerta?'2px solid #b91c1c':'';
+        c.title=alerta?(c.readOnly?'Campo obrigatório pendente no portal':'Preencha '+rot):'';
+        if(falta)faltam.push(k);
+      }
+      return faltam;
+    }
+
+    let timerLive, liveBusy=false, livePendente=false, cepPendente=false;
+    const digitos=v=>String(v||'').replace(/\D/g,'');
+    const iguais=(k,a,b)=>k==='CEP'?digitos(a)===digitos(b):String(a||'').trim()===String(b||'').trim();
+    function agendarLive(){clearTimeout(timerLive);timerLive=setTimeout(sincronizarLive,450);}
+    async function sincronizarLive(){
+      if(!painel.isConnected||fluxoCancelado||fluxoExecutando||consultaOCS||lerFluxo()?.ativo)return;
+      if(liveBusy){livePendente=true;return;} liveBusy=true;
+      try{const d=obterDadosPainel(), path=location.pathname;
+        if(path.includes('/DPS/Pessoas')&&enderecoConsultado){
+          const nome=camposTomador().nome;if(enderecoEditavelOCS(nome)&&nome.value!==d.tomador)preencherCampo(nome,d.tomador);
+          const cep=campoEnderecoOCS('CEP');
+          if(editadosEndereco.has('CEP')&&digitos(d.endCadastro.CEP).length===8&&enderecoEditavelOCS(cep)&&!iguais('CEP',cep.value,d.endCadastro.CEP)){
+            cepPendente=true;progressoOCS(20,'Consultando CEP...');
+            aplicarEnderecoOCS(cep,digitos(d.endCadastro.CEP));
+            const lupa=[...document.querySelectorAll('button,a,input[type=button]')].filter(e=>e.getClientRects().length&&!e.disabled&&!e.closest('#'+ID_PAINEL_RAPIDO)&&/cep/i.test(e.id)&&/pesquis|consult|busc/i.test(e.id));
+            if(lupa.length===1)lupa[0].click();
+            await esperar(1200);for(let i=0;i<20;i++){if(!painel.isConnected||fluxoCancelado)return; if(!window.jQuery?.active&&campoEnderecoOCS('Logradouro')?.value)break;await esperar(250);}
+            if(digitos(el('cad-CEP').value)===digitos(d.endCadastro.CEP)){for(const k of ['Logradouro','Bairro','Municipio']){editadosEndereco.delete(k);el('cad-'+k).value=lerEnderecoOCS()[k];}}
+            cepPendente=false;
+          }
+          for(const [k] of camposEnderecoOCS){if(k==='CEP'||!editadosEndereco.has(k))continue;const c=campoEnderecoOCS(k),v=el('cad-'+k).value;if(enderecoEditavelOCS(c)&&!iguais(k,c.value,v))aplicarEnderecoOCS(c,v);}
+          const a=lerEnderecoOCS(),faltam=faltasEnderecoOCS(a);destacarEndereco();
+          progressoOCS(faltam.length?25:30,faltam.length?'Endereço: falta '+faltam.join(', '):'Endereço preenchido; confira os dados');
+        }else if(path.includes('/DPS/Servico')){
+          const m=MUNICIPIOS.find(x=>x.busca===d.municipio);if(m&&!municipioConfirmado(m)&&!selecaoMunicipalEmAndamento){selecaoMunicipalEmAndamento=true;try{if(await selecionarMunicipio(m))await preencherServicoMunicipio(m);}finally{selecaoMunicipalEmAndamento=false;}}
+          const c=campoPorNome(['discriminacao','descricao do servico','descricao dos servicos','servicoprestado_descricao'],'textarea,input');if(c&&c.value!==d.descricao)preencherCampo(c,d.descricao);
+        }else if(path.includes('/DPS/Tributacao')){
+          const c=campoPorNome(['valorservico','valor_servico','valor dos servicos','valor total dos servicos'],'input');if(c&&numeroValor(d.valor)>0)await preencherNumeroSeguro(c,numeroValor(d.valor));
+          const radio=(nome,rot)=>[...document.querySelectorAll('input[type=radio]')].find(r=>r.name===nome&&!r.disabled&&r.closest('label')?.getClientRects().length&&normalizar(r.closest('label').textContent).trim()===rot);
+          const r=radio('ISSQN.HaRetencao',d.iss?'sim':'nao');if(r&&!r.checked){r.click();await esperar(350);}
+          if(d.iss){const t=radio('ISSQN.TipoRetencao','retido pelo tomador');if(t&&!t.checked){t.click();await esperar(350);}const a=document.getElementById('ISSQN_AliquotaInformada');if(enderecoEditavelOCS(a)&&a.getClientRects().length&&numeroValor(d.taxaISS)>0&&numeroValor(d.taxaISS)<=100)await preencherNumeroSeguro(a,numeroValor(d.taxaISS));}
+          const sn=document.getElementById('ValorTributos_AliquotaSN');if(numeroValor(d.simples)>0&&numeroValor(d.simples)<=100){await marcarAliquotaSimplesNacional();if(enderecoEditavelOCS(sn)&&sn.getClientRects().length)await preencherNumeroSeguro(sn,numeroValor(d.simples));}
+        }
+      }catch(e){mensagemFluxo('Sincronização: '+e.message,'erro');}finally{liveBusy=false;cepPendente=false;if(livePendente){livePendente=false;agendarLive();}}
+    }
+    const editadosEndereco=new Set();
+    for(const [k] of camposEnderecoOCS){
+      const c=el('cad-'+k);
+      c.addEventListener('input',()=>{editadosEndereco.add(k);agendarLive();});
+      c.addEventListener('change',()=>{
+        const portal=campoEnderecoOCS(k);
+        if(enderecoConsultado&&enderecoEditavelOCS(portal)) agendarLive();
+      });
+    }
+    const vigiarEndereco=setInterval(()=>{
+      if(!painel.isConnected){clearInterval(vigiarEndereco);return;}
+      if(cepPendente||!enderecoConsultado||!location.pathname.includes('/DPS/Pessoas'))return;
+      for(const [k] of camposEnderecoOCS){
+        const c=el('cad-'+k),portal=campoEnderecoOCS(k);
+        c.readOnly=!enderecoEditavelOCS(portal);c.style.background=c.readOnly?'#eee':'white';
+        if(portal&&(c.readOnly||(!editadosEndereco.has(k)&&document.activeElement!==c)))c.value=lerEnderecoOCS()[k];
+      }
+      destacarEndereco();
+    },350);
+    el('limpar').onclick=()=>{if(fluxoExecutando||consultaOCS||liveBusy)return;clearTimeout(timerLive);cadastroConfirmado=null; fluxoCancelado=true;sessionStorage.removeItem(CHAVE_FLUXO);sessionStorage.removeItem(CHAVE_PROGRESSO);painel.dataset.ocsDescartado='1';manterPainel.disconnect();painel.remove();criarPainelRapido();};
+    const taxas=taxasOCS();el('simples').value=d.mes===mesOCS()?d.simples||'':taxas.simples||'';
+    el('iss').checked=!!d.iss;
+    el('taxaISS').value=d.mes===mesOCS()?d.taxaISS||'':taxas.iss?.[el('municipio').value]||'';
+    function atualizar(){destacarEndereco();const x=obterDadosPainel();el('preview').value=x.descricao;el('total').textContent='Total R$ '+x.valor;el('issbox').style.display=x.iss?'block':'none';}
+    function adicionar(i={}){const r=document.createElement('div');r.dataset.item='1';r.style.cssText='border:1px solid #ccd5e5;padding:8px;margin:6px 0;display:grid;gap:5px';r.innerHTML=`<select data-k="tipo"><option value="remocao">Remoção de entulho</option><option value="renovacao">Renovação</option><option value="perdida">Viagem perdida</option><option value="danificada">Caçamba danificada</option><option value="personalizada">Personalizada</option></select><label>Endereço<input data-k="end" style="width:100%"></label><label>Quantidade<input data-k="q" type="number" min="1" style="width:100%"></label><label>Valor unitário R$<input data-k="unit" style="width:100%"></label><label>Descrição livre<textarea data-k="livre" style="width:100%"></textarea></label><button type="button">Excluir item</button>`;
+      const k=x=>r.querySelector('[data-k="'+x+'"]');for(const [a,b] of Object.entries({tipo:i.tipo||'remocao',end:i.endereco||'',q:i.quantidade||1,unit:i.unitario||'',livre:i.livre||''}))k(a).value=b;
+      const vis=()=>{k('livre').parentElement.hidden=k('tipo').value!=='personalizada';k('end').parentElement.hidden=k('tipo').value==='personalizada';};r.addEventListener('change',vis);r.querySelector('button').onclick=()=>{r.remove();atualizar();agendarLive();};el('itens').appendChild(r);vis();atualizar();}
+    painel.addEventListener('input',e=>{atualizar();if(e.target!==el('documento'))agendarLive();});painel.addEventListener('change',e=>{atualizar();if(e.target!==el('documento'))agendarLive();});el('add').onclick=()=>adicionar();
+    let timerConsulta;
+    el('documento').addEventListener('input',()=>{
+      clearTimeout(timerConsulta);delete painel.dataset.importacaoOficial;fluxoCancelado=false;cadastroConfirmado=null;enderecoConsultado=false;editadosEndereco.clear();mostrarEndereco({});for(const [k] of camposEnderecoOCS){el('cad-'+k).readOnly=true;el('cad-'+k).style.background='#eee';}el('tomador').value='';el('tomador').readOnly=true;el('tomador').style.background='#eee';
+      const documento=el('documento').value.replace(/\D/g,'');
+      if(![11,14].includes(documento.length)||!location.pathname.includes('/DPS/Pessoas'))return;
+      timerConsulta=setTimeout(async()=>{
+        if(consultaOCS||fluxoExecutando)return;
+        el('iniciar').disabled=true;el('documento').readOnly=true;
+        progressoOCS(0,'Consultando CPF/CNPJ...');
+        mensagemFluxo('Consultando cadastro...');
+        consultaOCS=consultarTomador({documento});
+        try{const r=await consultaOCS;el('tomador').value=r.nome;el('tomador').readOnly=!r.manual;el('tomador').style.background=r.manual?'white':'#eee';mostrarEndereco(r);enderecoConsultado=true;destacarEndereco();mensagemFluxo(r.manual?'Informe a razão social.':'Cadastro localizado.','ok');if(!r.manual&&!fluxoCancelado){if(camposEnderecoOCS.some(([k])=>enderecoEditavelOCS(campoEnderecoOCS(k))))mensagemFluxo('Cadastro localizado. Confira o endereço e clique em Iniciar preenchimento.','ok');else await avancarCadastroOCS(r);}}
+        catch(e){mensagemFluxo(e.message,'erro');}finally{consultaOCS=null;el('iniciar').disabled=false;el('documento').readOnly=false;}
+      },500);
+    });
+    el('municipio').addEventListener('change',()=>{el('taxaISS').value=taxasOCS().iss?.[el('municipio').value]||'';});
+    (d.itens?.length?d.itens:[{}]).forEach(adicionar);
+    const atualizarCodigo = () => {
+      const m = MUNICIPIOS.find(x => x.busca === painel.querySelector('[data-ocs="municipio"]').value);
+      painel.querySelector('[data-ocs="codigo"]').textContent = 'Tributação 07.09.01 · Complementar ' + (m?.complementar || '—') + ' · NBS 124033200';
+    };
+    painel.querySelector('[data-ocs="municipio"]').addEventListener('change', atualizarCodigo);
+    atualizarCodigo();
+    function modoOCS(m){
+      const mini=m==='mini', corpo=el('corpo');
+      localStorage.setItem(CHAVE_MODO_OCS,mini?'mini':'full');painel.dataset.modo=mini?'mini':'full';
+      el('cabecalho').hidden=mini;el('progressoArea').hidden=mini;el('bolinha').hidden=!mini;
+      corpo.hidden=mini;corpo.style.display=mini?'none':'grid';
+      for(const k of ['endCadastro','itens','preview','status']){const c=el(k);(k==='preview'?c.parentElement:c).style.gridColumn='1 / -1';}
+      Object.assign(painel.style,mini?{top:'auto',left:'auto',right:'18px',bottom:'18px',width:'52px',height:'52px',maxWidth:'52px',maxHeight:'52px'}:{top:'0',left:'0',right:'0',bottom:'0',width:'100%',height:'100%',maxWidth:'100%',maxHeight:'100vh',borderRadius:'0'});
+    }
+    el('alternar').onclick=()=>modoOCS('mini');el('bolinha').onclick=()=>modoOCS('full');
+    el('fechar').onclick=()=>{
+      if(!window.confirm('Fechar e suspender o OCS? A página será recarregada e dados ainda não salvos no portal podem ser perdidos. Para reativar, pressione Alt + Shift + O.'))return;
+      fluxoCancelado=true;clearTimeout(timerLive);clearTimeout(timerConsulta);
+      const atual=lerFluxo();if(atual)salvarFluxo({...atual,ativo:false});
+      localStorage.setItem(CHAVE_MODO_OCS,'closed');location.reload();
+    };
+    modoOCS(lerModoOCS()==='mini'?'mini':'full');renderProgressoOCS();if(f?.dados&&!f.ativo)agendarLive();
+    painel.querySelector('[data-ocs="cancelar"]').addEventListener('click', () => {
+      fluxoCancelado = true;
+      const atual = lerFluxo();
+      if (atual) salvarFluxo({ ...atual, ativo: false });
+      mensagemFluxo('Automação interrompida. Nenhuma nota foi emitida.','erro');
+    });
+    painel.querySelector('[data-ocs="iniciar"]').addEventListener('click', () => {
+      const dados = obterDadosPainel();
+      const erro = validarDados(dados);
+      if (erro) { mensagemFluxo(erro, 'erro'); return; }
+      if(fluxoExecutando||liveBusy||consultaOCS){mensagemFluxo('Aguarde a sincronização terminar.');return;}clearTimeout(timerLive);
+      if(location.pathname.includes('/DPS/Pessoas')&&enderecoConsultado){
+        const faltam=destacarEndereco();
+        if(faltam.length){mensagemFluxo('Preencha os campos obrigatórios: '+faltam.map(k=>camposEnderecoOCS.find(x=>x[0]===k)[1]).join(', ')+'.','erro');const c=el('cad-'+faltam[0]);c.scrollIntoView({block:'center'});if(!c.readOnly)c.focus();return;}
+      }
+      const t=taxasOCS();t.simples=dados.simples;if(dados.iss)t.iss[dados.municipio]=dados.taxaISS;localStorage.setItem('ocs_taxas_351',JSON.stringify(t));
+      fluxoCancelado = false;
+      salvarFluxo({ ativo: true, dados, inicio: Date.now(), etapa: 'iniciada' });
+      progressoOCS(location.pathname.includes('/DPS/Servico')?35:location.pathname.includes('/DPS/Tributacao')?70:0,'Iniciando preenchimento...');
+      mensagemFluxo('Dados registrados. Iniciando preenchimento...');
+      agendarFluxo();
+    });
+    let tipoImportacao='fatura';
+    const abrirImportacao=tipo=>{if(el('importar').disabled)return;if(!location.pathname.includes('/DPS/Pessoas')||fluxoExecutando||consultaOCS||liveBusy||lerFluxo()?.ativo){mensagemFluxo('Abra uma nova DPS na etapa Pessoas antes de importar.','erro');return;}tipoImportacao=tipo;el('pdf').click();};
+    el('importar').onclick=()=>abrirImportacao('fatura');
+    el('importarPedido').onclick=()=>abrirImportacao('pedido');
+    el('pdf').onchange=async()=>{
+      const file=el('pdf').files[0];el('pdf').value='';if(!file)return;
+      el('importar').disabled=true;el('importarPedido').disabled=true;el('iniciar').disabled=true;
+      try{
+        progressoOCS(5,'Lendo documento PDF...');const x=await lerPDFOCS(file,tipoImportacao);
+        const dlg=document.createElement('dialog');dlg.style.cssText='border:0;border-radius:14px;padding:24px;max-width:90vw;width:420px;z-index:2147483647;font:14px system-ui';
+        dlg.innerHTML='<form method="dialog"><h3>Confirmar tributação</h3><p data-resumo></p><label>Retenção de ISS pelo tomador<select required name="ret"><option value="">Selecione</option><option value="sim">Sim</option><option value="nao">Não</option></select></label><p><label>Alíquota ISS (%) <input required name="iss" inputmode="decimal"></label></p><p><label>Alíquota Simples (%) <input required name="sn" inputmode="decimal"></label></p><button value="ok">Confirmar e preencher</button> <button value="cancel" formnovalidate>Cancelar</button></form>';
+        dlg.querySelector('[data-resumo]').textContent=x.id+' · '+x.nome+' · R$ '+x.total; if(x.tipoDocumento==='pedido'){const aviso=document.createElement('p');aviso.textContent='Confirme que o endereço do comprovante corresponde ao local do serviço e que o pedido pode ser faturado.';dlg.querySelector('[data-resumo]').after(aviso);} if(x.itens.some(i=>i.tipo==='personalizada')){const aviso=document.createElement('p');aviso.textContent='Item personalizado: confirme se o código de serviço 07.09.01 é aplicável antes de continuar. Se não for, cancele e revise a classificação manualmente.';dlg.querySelector('[data-resumo]').after(aviso);}
+        const form=dlg.querySelector('form'),t=taxasOCS();form.elements.iss.value=t.iss?.[x.municipio]||'';form.elements.sn.value=t.simples||'';
+        document.body.append(dlg);const resposta=await new Promise(resolve=>{dlg.addEventListener('close',()=>resolve(dlg.returnValue==='ok'?{iss:form.elements.ret.value==='sim',taxaISS:form.elements.iss.value,simples:form.elements.sn.value}:null),{once:true});dlg.showModal();});dlg.remove();if(!resposta)return;
+        if(![resposta.taxaISS,resposta.simples].every(v=>/^\d{1,2}(?:[,.]\d{1,2})?$/.test(v)&&numeroValor(v)>0&&numeroValor(v)<=100))throw Error('Alíquotas inválidas.');
+        fluxoCancelado=false;cadastroConfirmado=null;enderecoConsultado=false;editadosEndereco.clear();
+        el('documento').value=x.documento;el('municipio').value=x.municipio;atualizarCodigo();el('itens').replaceChildren();x.itens.forEach(adicionar);el('iss').checked=resposta.iss;el('taxaISS').value=resposta.taxaISS;el('simples').value=resposta.simples;
+        consultaOCS=consultarTomador(x);let r;try{r=await consultaOCS;}finally{consultaOCS=null;}
+        if(fluxoCancelado)return;el('tomador').value=r.nome||x.nome;el('tomador').readOnly=!r.manual;mostrarEndereco(r);enderecoConsultado=true;
+        // O cadastro oficial tem prioridade; nunca substituir endereço existente pela fatura.
+        const oficial=lerEnderecoOCS();
+        const localizado=['CEP','Logradouro','Numero','Bairro','Complemento'].some(k=>String(oficial[k]||'').trim());
+        if(!localizado){
+          if(!x.endCadastro.CEP)throw Error('Cadastro oficial sem endereço. Informe o CEP e endereço cadastral no painel antes de iniciar.');
+          const cep=campoEnderecoOCS('CEP');
+          if(!enderecoEditavelOCS(cep))throw Error('Endereço não localizado e CEP bloqueado pelo portal.');
+          el('cad-CEP').value=x.endCadastro.CEP;editadosEndereco.add('CEP');await sincronizarLive();
+          if(digitos(lerEnderecoOCS().CEP)!==digitos(x.endCadastro.CEP))throw Error('CEP da fatura não confirmado.');
+          for(const k of ['Logradouro','Numero']){const c=campoEnderecoOCS(k);if(!lerEnderecoOCS()[k]&&enderecoEditavelOCS(c)){el('cad-'+k).value=x.endCadastro[k];editadosEndereco.add(k);}}
+          await sincronizarLive();
+        }
+        editadosEndereco.clear();mostrarEndereco({endCadastro:lerEnderecoOCS()});atualizar();
+        if(faltasEnderecoOCS(lerEnderecoOCS()).length)throw Error('Endereço obrigatório incompleto. Confira os dados do portal sem substituir os campos existentes.');
+        mensagemFluxo(localizado?'Endereço oficial preservado.':'Endereço preenchido a partir da fatura.','ok');
+        painel.dataset.importacaoOficial='1';el('iniciar').disabled=false;el('iniciar').click();
+      }catch(e){pararFluxo('Importação: '+e.message);}finally{el('importar').disabled=false;el('importarPedido').disabled=false;el('iniciar').disabled=false;}
+    };
+    if (f?.erro) mensagemFluxo(f.erro, 'erro');
+    else if (f?.etapa === 'revisao') mensagemFluxo('Revisão final: confira os dados antes de emitir.', 'ok');
+  }
+  let consultaOCS=null;
+  let cadastroConfirmado=null;
+  const camposEnderecoOCS=[['CEP','CEP'],['Logradouro','Logradouro'],['Numero','Número'],['Complemento','Complemento (opcional)'],['Bairro','Bairro'],['Municipio','Município / UF']];
+  function campoEnderecoOCS(k){
+    const prefix='Tomador_EnderecoNacional_';
+    const candidatos=[...document.querySelectorAll('input,select,textarea')].filter(e=>e.id.startsWith(prefix)&&e.getClientRects().length);
+    const exato=candidatos.find(e=>normalizar(e.id)===normalizar(prefix+k));if(exato)return exato;
+    if(k==='Municipio'){const nomes=candidatos.filter(e=>/municipio/i.test(e.id)&&/nome|descricao|texto/i.test(e.id));if(nomes.length===1)return nomes[0];}
+    const rot=camposEnderecoOCS.find(x=>x[0]===k)?.[1];
+    const encontrados=candidatos.filter(e=>[...e.labels||[]].some(l=>normalizar(l.textContent).replace(/\*/g,'').trim()===normalizar(k==='Municipio'?'Município':k==='Complemento'?'Complemento':rot)));
+    return encontrados.length===1?encontrados[0]:null;
+  }
+  function enderecoObrigatorioOCS(k){
+    if(k==='Complemento')return false;
+    if(['CEP','Logradouro','Numero','Bairro'].includes(k))return true;
+    const c=campoEnderecoOCS(k);
+    return !!c&&(c.required||c.getAttribute('aria-required')==='true'||c.hasAttribute('data-val-required')||[...(c.labels||[])].some(l=>l.textContent.includes('*')));
+  }
+  function enderecoInvalidoOCS(k,v){return k==='CEP'?!/^\d{8}$/.test(String(v||'').replace(/\D/g,'')):!String(v||'').trim();}
+  function faltasEnderecoOCS(a){return camposEnderecoOCS.map(([k])=>k).filter(k=>enderecoObrigatorioOCS(k)&&enderecoInvalidoOCS(k,a[k]));}
+  function enderecoEditavelOCS(c){return !!c&&!c.disabled&&!c.readOnly&&!c.matches(':disabled')&&c.getAttribute('aria-disabled')!=='true';}
+  function aplicarEnderecoOCS(c,v){
+    if(!enderecoEditavelOCS(c))return false;
+    if(c.tagName==='SELECT'){
+      const op=[...c.options].filter(o=>!o.disabled&&(o.value===v||normalizar(o.textContent)===normalizar(v)));
+      if(op.length!==1)return false;
+      c.value=op[0].value;c.dispatchEvent(new Event('change',{bubbles:true}));return true;
+    }
+    return preencherCampo(c,v);
+  }
+  function lerEnderecoOCS(){return Object.fromEntries(camposEnderecoOCS.map(([k])=>{const e=campoEnderecoOCS(k);return [k,(e?.tagName==='SELECT'?e.selectedOptions?.[0]?.textContent:e?.value)?.trim()||''];}));}
+  let falhaSimplesOCS=false;
+  function fecharAvisoOCS(){for(const caixa of document.querySelectorAll('.jconfirm-box')){if(!caixa.getClientRects().length||!normalizar(caixa.innerText).includes('nao foi possivel recuperar as informacoes do contribuinte no simples nacional'))continue;const b=[...caixa.querySelectorAll('.jconfirm-buttons button.btn-blue')].find(e=>normalizar(e.textContent)==='fechar');if(b){falhaSimplesOCS=true;b.click();mensagemFluxo('Falha na consulta ao Simples Nacional. Confira os dados tributários antes de avançar.','erro');}}}
+  setInterval(fecharAvisoOCS,350);
+  async function avancarCadastroOCS(r){
+    await prepararPessoasOCS();
+    if(fluxoCancelado||!location.pathname.includes('/DPS/Pessoas'))return;
+    // A falha anterior não é permanente: verificar o estado atual do regime.
+    selecionarRegime();
+    const regimeOk=[...document.querySelectorAll('select')].some(e=>normalizar(e.selectedOptions?.[0]?.textContent||'')===normalizar(REGIME));
+    if(!regimeOk){mensagemFluxo('Cadastro localizado. Regime do Simples Nacional não confirmado pelo portal. Confira antes de avançar.','erro');return;}
+    const a=lerEnderecoOCS();const faltam=faltasEnderecoOCS(a);
+    // O município cadastral pode ser exibido em controle não identificado.
+    // O próprio portal valida o município ao avançar; não exigir município do serviço aqui.
+    if(!r.nome)faltam.unshift('Razão social');
+    if(faltam.length){mensagemFluxo('Confira os campos obrigatórios: '+faltam.join(', ')+'. Complemento é opcional.','erro');return;}
+    const dados=obterDadosPainel();if(dados.documento!==r.documento||camposTomador().doc?.value.replace(/\D/g,'')!==r.documento)return;
+    const botao=proximoSeguro();if(!botao){mensagemFluxo('Botão Avançar indisponível. Confira o portal.','erro');return;}
+    if(document.querySelector('.jconfirm-box')?.getClientRects().length){mensagemFluxo('Aguarde ou confira a mensagem do portal.','erro');return;}
+    salvarFluxo({ativo:false,dados,inicio:Date.now(),etapa:'/DPS/Servico'});
+    mensagemFluxo('Cadastro confirmado. Avançando para Serviço...','ok');botao.click();
+    await esperar(2500);
+    if(location.pathname.includes('/DPS/Pessoas'))mensagemFluxo('O portal ainda não avançou. Confira as validações exibidas.','erro');
+  }
+  function camposTomador(){
+    return {doc:document.getElementById('Tomador_Inscricao'),nome:document.getElementById('Tomador_Nome'),lupa:document.getElementById('btn_Tomador_Inscricao_pesquisar')};
+  }
+  function erroSimplesOCS(){
+    return normalizar(document.body.innerText).includes('nao foi possivel recuperar as informacoes do contribuinte no simples nacional');
+  }
+  let preparoPessoasOCS=null;
+  function prepararPessoasOCS(){
+    if(preparoPessoasOCS)return preparoPessoasOCS;
+    preparoPessoasOCS=(async()=>{
+      marcarIBSCBS();
+      for(let i=0;i<30;i++){
+        const c=[...document.querySelectorAll('input')].find(e=>/competencia/i.test(e.id+' '+e.name));
+        if(c&&!c.disabled&&!c.readOnly){if(!c.value)preencherCompetencia();break;}
+        await esperar(200);
+      }
+      await esperar(1200);
+      if(falhaSimplesOCS||erroSimplesOCS()){mensagemFluxo('Portal não conseguiu consultar o Simples Nacional. Confira antes de avançar.','erro');return false;}
+      selecionarRegime();return true;
+    })();
+    return preparoPessoasOCS;
+  }
+  async function liberarEnderecoOCS(){
+    for(let i=0;i<32;i++){
+      if(fluxoCancelado)return false;
+      const c=document.getElementById('Tomador_InformarEndereco');
+      if(c&&!c.checked&&!c.disabled&&!c.readOnly&&c.closest('label')?.getClientRects().length){c.click();await esperar(250);}
+      if(campoEnderecoOCS('CEP'))return true;
+      await esperar(250);
+    }return false;
+  }
+  async function consultarTomador(d){
+    if (!/^(?:\d{11}|\d{14})$/.test(d?.documento || '')) throw Error('Informe CPF/CNPJ completo antes da consulta.');
+    if (!location.pathname.includes('/DPS/Pessoas')) throw Error('Consulta disponível na etapa Pessoas.');
+    let c;for(let i=0;i<40;i++){const x=camposTomador();if(x.brasil&&!x.brasil.checked){x.brasil.click();await esperar(300);continue;}if(x.doc&&!x.doc.disabled&&!x.doc.readOnly&&x.doc.getClientRects().length){c=x.doc;break;}await esperar(250);}
+    if(!c)throw Error('CPF/CNPJ do tomador não localizado.');
+    const anterior=c.value.replace(/\D/g,'');
+    const nomeAnterior=camposTomador().nome?.value.trim()||'';
+    if(cadastroConfirmado?.documento===d.documento&&anterior===d.documento&&nomeAnterior===cadastroConfirmado.nome)return cadastroConfirmado;
+    cadastroConfirmado=null;
+    if(anterior!==d.documento){c.focus();preencherCampo(c,d.documento);}
+    if(c.value.replace(/\D/g,'')!==d.documento)throw Error('Documento não confirmado.');
+    const lupa=camposTomador().lupa;
+    if(!lupa||lupa.disabled||!lupa.getClientRects().length)throw Error('Lupa de consulta indisponível.');
+    lupa.click();
+    for(let i=0;i<60;i++){await esperar(250);const x=camposTomador();if(x.doc?.value.replace(/\D/g,'')!==d.documento)continue;const nome=x.nome?.value.trim();if(nome&&(anterior===d.documento||nome!==nomeAnterior)&&(x.nome.disabled||x.nome.readOnly)){{progressoOCS(15,'Cadastro localizado; liberando endereço...');await liberarEnderecoOCS();for(let j=0;j<20;j++){await esperar(250);if(j>=3&&campoEnderecoOCS('CEP')&&!window.jQuery?.active)break;}if(window.jQuery?.active)throw Error('Consulta cadastral ainda em andamento.');if(camposTomador().doc?.value.replace(/\D/g,'')!==d.documento)throw Error('Documento alterado durante consulta.');progressoOCS(25,'Cadastro consultado; confira o endereço');return cadastroConfirmado={documento:d.documento,nome,manual:false,endCadastro:lerEnderecoOCS()};}}}
+    const x=camposTomador();if(x.nome&&!x.nome.disabled&&!x.nome.readOnly&&!x.nome.value.trim()&&x.doc?.value.replace(/\D/g,'')===d.documento&&/nao (foi )?(localizado|encontrado)|cadastro nao encontrado/.test(normalizar(document.body.innerText))){await liberarEnderecoOCS();return {nome:'',manual:true,endCadastro:lerEnderecoOCS()};}
+    throw Error('Consulta cadastral não confirmada. Confira o retorno da lupa no portal.');
+  }
+  async function preencherPessoasPainel(d){
+    const r=await (consultaOCS||consultarTomador(d));
+    if(r.manual){const n=camposTomador().nome;if(!d.tomador||!preencherCampo(n,d.tomador)){pararFluxo('Informe a razão social no painel.');return false;}}
+    await liberarEnderecoOCS();
+    for(const [k] of camposEnderecoOCS){const c=campoEnderecoOCS(k),v=d.endCadastro?.[k];if(!d.preservarEnderecoPortal&&enderecoEditavelOCS(c)&&v!==undefined&&(k==='CEP'?String(v).replace(/\D/g,'')!==lerEnderecoOCS()[k].replace(/\D/g,''):v!==lerEnderecoOCS()[k])){aplicarEnderecoOCS(c,v);if(k==='CEP')await esperar(1200);}}
+    const a=lerEnderecoOCS();if(faltasEnderecoOCS(a).length){pararFluxo('Confira os campos obrigatórios do endereço: '+faltasEnderecoOCS(a).join(', ')+'.');return false;}
+    if(!await prepararPessoasOCS()||falhaSimplesOCS||erroSimplesOCS()){pararFluxo('Confira a consulta do Simples Nacional antes de avançar.');return false;} return true;
+  }
+  async function preencherServicoPainel(d) {
+    const m = MUNICIPIOS.find(x => x.busca === d.municipio);
+    if (!m) { pararFluxo('Município não reconhecido.'); return false; }
+    if (!await selecionarMunicipio(m)) { pararFluxo('Município não confirmado no portal.'); return false; }
+    progressoOCS(45,'Município confirmado; carregando tributação...');
+    await preencherServicoMunicipio(m, mensagemFluxo);
+    // Valida independentemente do retorno da rotina existente.
+    const tributacaoOk = identificarCodigo(textoTributacao(localizarTributacao()));
+    const complemento = document.getElementById('ServicoPrestado_CodigoComplementarMunicipal');
+    const complementoOk = !!complemento?.value && correspondeComplementar(complemento.selectedOptions?.[0]?.textContent, m.complementar);
+    if (!tributacaoOk || !complementoOk) {
+      pararFluxo('Código nacional ou complementar não confirmado. Confira a tela Serviço.'); return false;
+    }
+    const campoDescricao = campoPorNome(['discriminacao','descricao do servico','descricao dos servicos','descricao do serviço','servicoprestado_descricao'], 'textarea,input');
+    if (!campoDescricao) { pararFluxo('Descrição do serviço não localizada. Preencha no portal e avance manualmente.'); return false; }
+    const descricaoCompleta = d.descricao;
+    if (!preencherCampo(campoDescricao, descricaoCompleta)) { pararFluxo('Descrição não confirmada.'); return false; }
+    const nbsOk = NBSConfirmado(localizarNBS());
+    if (!nbsOk) { pararFluxo('NBS não confirmado. Confira o campo antes de avançar.'); return false; }
+    marcarNaoISSQN(true);
+    progressoOCS(70,'Serviço confirmado; avançando para valores');
+    mensagemFluxo('Etapa Serviço preenchida. Verificando avanço...');
+    return true;
+  }
+  async function preencherValoresPainel(d) {
+    const valor = numeroValor(d.valor);
+    let campo = null;
+    for (let i = 0; i < 20; i++) {
+      campo = campoPorNome(['valorservico','valor_servico','valor dos servicos','valor dos serviços','valor total dos servicos','valor total dos serviços'], 'input');
+      if (campo) break;
+      await esperar(250);
+    }
+    if (!campo) { pararFluxo('Campo de valor do serviço não identificado. Preencha manualmente e revise.'); return false; }
+    const formatado = formatarMoedaCampo(campo, valor);
+    await preencherNumeroSeguro(campo, valor);
+    await esperar(300);
+    if (!Number.isFinite(numeroValor(campo.value)) || Math.abs(numeroValor(campo.value) - valor) > 0.005) {
+      pararFluxo('O valor total não foi confirmado pelo portal.'); return false;
+    }
+    progressoOCS(80,'Valor confirmado; preenchendo tributos e alíquotas');
+    const situacao = await preencherSituacaoPISCOFINS();
+    const retencao = await preencherRetencaoPISCOFINS();
+    const aliquota = await marcarAliquotaSimplesNacional();
+    if (!situacao || !retencao || !aliquota) {
+      pararFluxo('Há campos tributários pendentes na etapa Valores. Revise manualmente.'); return false;
+    }
+    if(d.mes!==mesOCS()){pararFluxo('Novo mês: confirme as alíquotas.');return false;}
+    const vis=e=>e.getClientRects().length&&!e.closest('#'+ID_PAINEL_RAPIDO);
+    const rot=e=>normalizar(e.closest('label')?.textContent||[...e.labels||[]].map(l=>l.textContent).join(' ')).replace(/\s+/g,' ').trim();
+    function radioISS(id,nome,opcao){
+      const rs=[...document.querySelectorAll('input[type="radio"]')].filter(r=>!r.closest('#'+ID_PAINEL_RAPIDO)&&(r.id===id||r.name===nome));
+      const alvos=rs.filter(r=>{const l=r.closest('label');return l&&vis(l)&&rot(r)===opcao;});
+      return alvos.length===1?alvos[0]:null;
+    }
+    async function escolher(fn){
+      for(let i=0;i<32;i++){
+        if(fluxoCancelado)return false;
+        const r=fn();
+        if(r&&!r.disabled){
+          if(!r.checked)r.click();
+          await esperar(350);
+          const atual=fn();if(atual?.checked&&!atual.disabled)return true;
+        }else await esperar(250);
+      }return false;
+    }
+    async function taxa(termos,valor,id){
+      for(let i=0;i<32;i++){
+        if(fluxoCancelado)return false;
+        const c=id?document.getElementById(id):campoPorNome(termos,'input');
+        if(c&&vis(c)&&!c.disabled&&!c.readOnly)return await preencherNumeroSeguro(c,numeroValor(valor));
+        await esperar(250);
+      }return false;
+    }
+    const alvoRetencao=()=>radioISS('ISSQN_HaRetencao','ISSQN.HaRetencao',d.iss?'sim':'nao');
+    const alvoTomador=()=>radioISS('ISSQN_TipoRetencao','ISSQN.TipoRetencao','retido pelo tomador');
+    if(!await escolher(alvoRetencao)){pararFluxo('Retenção ISS não confirmada.');return false;}
+    if(d.iss){
+      if(!await escolher(alvoTomador)){pararFluxo('Retido pelo Tomador não confirmado.');return false;}
+      if(!await taxa([],d.taxaISS,'ISSQN_AliquotaInformada')){pararFluxo('Alíquota ISS não confirmada.');return false;}
+    }
+    const campoSN=()=>document.querySelector('input#ValorTributos_AliquotaSN, input[name="ValorTributos.AliquotaSN"]');
+    const valorSN=numeroValor(d.simples);
+    const confirmarSN=()=>{const c=campoSN();return !!c&&vis(c)&&!c.disabled&&Number.isFinite(valorSN)&&Math.abs(numeroValor(c.value)-valorSN)<0.005;};
+    let snOk=false;
+    for(let i=0;i<20&&!fluxoCancelado;i++){
+      const c=campoSN();
+      if(c&&vis(c)&&!c.disabled&&!c.readOnly){
+        await preencherNumeroSeguro(c,valorSN);
+        await esperar(350);
+        if(confirmarSN()){snOk=true;break;}
+      }else await esperar(250);
+    }
+    if(!snOk||!localizarRadioAliquotaSimples()?.checked){pararFluxo('Alíquota do Simples não confirmada.');return false;}
+    if(!alvoRetencao()?.checked||(d.iss&&(!alvoTomador()?.checked||Math.abs(numeroValor(document.getElementById('ISSQN_AliquotaInformada')?.value)-numeroValor(d.taxaISS))>=0.005||!Number.isFinite(numeroValor(document.getElementById('ISSQN_AliquotaInformada')?.value))))){pararFluxo('Retenção ou alíquota ISS alterada pelo portal. Confira antes de avançar.');return false;}
+    if(fluxoCancelado)return false;
+    if(!confirmarSN()||!localizarRadioAliquotaSimples()?.checked){pararFluxo('Alíquota do Simples alterada pelo portal.');return false;}
+    salvarFluxo({...lerFluxo(),ativo:false,etapa:'revisao'});
+    const botao=proximoSeguro();if(!botao){pararFluxo('Botão Avançar não identificado. Revise e avance manualmente.');return false;}
+    progressoOCS(95,'Valores confirmados; aguardando revisão final');
+    mensagemFluxo('Valores confirmados. Avançando para revisão final, sem emitir.','ok');botao.click();
+    return true;
+  }
+  async function executarFluxo() {
+    if (fluxoExecutando || fluxoCancelado) return;
+    const f = lerFluxo();
+    if (!f?.ativo) return;
+    if (Date.now() - f.inicio > 20 * 60 * 1000) { pararFluxo('Fluxo expirou após 20 minutos. Reinicie pelo painel.'); return; }
+    fluxoExecutando = true;
+    try {
+      const caminho = location.pathname;
+      if (caminho.includes('/DPS/Pessoas')) {
+        if (await preencherPessoasPainel(f.dados) && !fluxoCancelado) {progressoOCS(35,'Pessoas preenchida; avançando para Serviço');await avancarEtapa('/DPS/Servico');}
+      } else if (caminho.includes('/DPS/Servico')) {
+        if (await preencherServicoPainel(f.dados) && !fluxoCancelado) await avancarEtapa('/DPS/Tributacao');
+      } else if (caminho.includes('/DPS/Tributacao')) {
+        await preencherValoresPainel(f.dados);
+      } else {
+        pararFluxo('Abra a etapa Pessoas de uma nova DPS antes de iniciar o preenchimento.');
+      }
+    } catch (erro) {
+      console.error('[NFS-e OCS] Erro no fluxo:', erro);
+      pararFluxo('Erro no preenchimento: ' + (erro.message || 'consulte o console'));
+    } finally { fluxoExecutando = false; }
+  }
+  function agendarFluxo() {
+    if (fluxoAgendado) return;
+    fluxoAgendado = true;
+    setTimeout(() => { fluxoAgendado = false; executarFluxo(); }, 1200);
+  }
+  function iniciarPainelRapido() {
+    if (!/\/DPS\/(Pessoas|Servico|Tributacao)/.test(location.pathname)) return;
+    criarPainelRapido();
+    if (lerFluxo()?.ativo) agendarFluxo();
+  }
+
   // =====================================
   // INICIALIZAÇÃO
   // =====================================
@@ -1578,24 +2353,32 @@
     const caminho = window.location.pathname;
 
     if (caminho.includes('/DPS/Pessoas')) {
-      marcarIBSCBS();
-      preencherCompetencia();
-      selecionarRegime();
+      await prepararPessoasOCS();
+      return;
     }
 
     if (caminho.includes('/DPS/Servico')) {
+      if (lerFluxo()?.ativo) return; // O fluxo rápido coordena esta etapa.
       criarBotoesMunicipios();
       marcarNaoISSQN(true);
       observarISSQN();
 
       await esperar(800);
-      await preencherTributacao(false);
-      marcarNaoISSQN(false);
-      await preencherNBS();
-      marcarNaoISSQN(true);
+      // Sem município escolhido, não dispara a cadeia dependente.
+      // Se já houver município confirmado (ex.: retorno do navegador), recupera os campos.
+      const atual = MUNICIPIOS.find(m => municipioConfirmado(m));
+      if (atual && !selecaoMunicipalEmAndamento) {
+        selecaoMunicipalEmAndamento = true;
+        try { await preencherServicoMunicipio(atual); }
+        finally { selecaoMunicipalEmAndamento = false; }
+      } else {
+        await preencherNBS();
+        marcarNaoISSQN(true);
+      }
     }
 
     if (caminho.includes('/DPS/Tributacao')) {
+      if (lerFluxo()?.ativo) return; // Evita preenchimentos concorrentes.
       await preencherSituacaoPISCOFINS();
       await esperar(350);
       await preencherRetencaoPISCOFINS();
@@ -1609,4 +2392,13 @@
   }
 
   setTimeout(iniciar, 1500);
+  iniciarPainelRapido();
+  // Compatível também com navegação interna sem recarga completa.
+  let ultimoCaminhoOCS = location.pathname;
+  setInterval(() => {
+    if (location.pathname !== ultimoCaminhoOCS) {
+      ultimoCaminhoOCS = location.pathname;
+      if(!/\/DPS\/(Pessoas|Servico|Tributacao)/.test(location.pathname)){const p=document.getElementById(ID_PAINEL_RAPIDO);if(p){p.dataset.ocsDescartado='1';p.remove();}}else iniciarPainelRapido();
+    }
+  }, 700);
 })();

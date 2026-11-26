@@ -1,0 +1,18 @@
+# Histórico de versões
+
+## 3.5.27
+- Configuração dos endereços oficiais de atualização e download pelo Tampermonkey.
+- Documentação de instalação, operação e manutenção.
+- Atualização da versão exibida no painel, sem alteração da lógica operacional da 3.5.26.
+
+## 3.5.26
+- Correção da interpretação da linha de desconto nos comprovantes de pedidos.
+
+## 3.5.25
+- Importadores independentes de faturas e pedidos, com botões compactos.
+
+## 3.5.22–3.5.24
+- Prioridade ao endereço localizado pelo portal e melhorias na interpretação de itens personalizados e valores.
+
+## 3.5.15–3.5.21
+- Interface modernizada, importação de faturas e melhorias de compatibilidade com PDFs.
