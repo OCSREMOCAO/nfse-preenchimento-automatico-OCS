@@ -1,6 +1,6 @@
 # NFS-e OCS | Emissão Rápida
 
-![Versão](https://img.shields.io/badge/versão-3.5.27-233c70) ![Plataforma](https://img.shields.io/badge/plataforma-Tampermonkey-333333) ![Idioma](https://img.shields.io/badge/idioma-PT--BR-16834a)
+![Versão](https://img.shields.io/badge/versão-3.5.31-233c70) ![Plataforma](https://img.shields.io/badge/plataforma-Tampermonkey-333333) ![Idioma](https://img.shields.io/badge/idioma-PT--BR-16834a)
 
 Automação de preenchimento assistido de notas fiscais de serviço no Portal Nacional da NFS-e, desenvolvida para a operação da OCS Remoção de Entulhos.
 
@@ -15,6 +15,8 @@ Automação de preenchimento assistido de notas fiscais de serviço no Portal Na
 - Confirmação de retenção de ISS e alíquotas pelo operador.
 - Painel compacto, barra de progresso e estados de janela persistentes.
 - Avanço até a revisão final, sem emissão definitiva automática.
+
+- Emissão em lote com tributação individual ou compartilhada.
 
 ## Instalação
 
@@ -49,3 +51,12 @@ Consulte o [CHANGELOG](CHANGELOG.md).
 **Autor:** Tarcísio Silveira · OCS Remoção de Entulhos
 
 Projeto independente, sem vínculo oficial com o Portal Nacional da NFS-e.
+
+## Emissão em lote
+
+1. Clique em **Emissão em lote** e selecione os PDFs das faturas.
+2. Escolha a tributação individual ou a mesma tributação para todas. Em ambos os modos, confirme a retenção e as alíquotas no painel inicial.
+3. No modo individual, as próximas notas exigem confirmação própria. No modo compartilhado, os tributos confirmados são reutilizados no lote atual, respeitando as exceções de serviços personalizados e mudança de mês.
+4. Confira e emita manualmente cada nota, baixe o PDF e clique em **Nova NFS-e** para avançar.
+
+A fila fica no armazenamento local do navegador. Evite múltiplas abas simultâneas. Caso a fila pare, confira a emissão no portal antes de usar a recuperação manual. A emissão definitiva nunca é automática.

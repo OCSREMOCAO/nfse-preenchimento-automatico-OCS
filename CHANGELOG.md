@@ -1,5 +1,26 @@
 # Histórico de versões
 
+## 3.5.31
+
+- Campos de retenção e alíquotas disponíveis nos dois modos de tributação do lote.
+- Confirmação inicial aproveitada para a primeira fatura no modo individual.
+
+## 3.5.30
+
+- Tributação compartilhada opcional para o lote.
+- Reconhecimento do botão Nova NFS-e pelo identificador do portal.
+
+## 3.5.29
+
+- Registro do sucesso antes da navegação e avanço ao retornar a Pessoas.
+- Recuperação manual de fila travada, mediante confirmação explícita.
+
+## 3.5.28
+- Importação múltipla de faturas e fila local.
+- Avanço por Nova emissão após sucesso confirmado.
+- Confirmação tributária individual e emissão manual preservadas.
+
+
 ## 3.5.27
 - Configuração dos endereços oficiais de atualização e download pelo Tampermonkey.
 - Documentação de instalação, operação e manutenção.

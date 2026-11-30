@@ -1,8 +1,7 @@
-
- // ==UserScript==
+// ==UserScript==
  // @name         NFS-e - Preenchimento Automático OCS
  // @namespace    nfse-automacao-local
- // @version      3.5.27
+ // @version      3.5.31
  // @author       Tarcísio Silveira
  // @description  Painel flutuante de emissão assistida, preenchimento sequencial e revisão obrigatória; mantém automações OCS
  // @match        https://www.nfse.gov.br/EmissorNacional/*
@@ -1831,21 +1830,48 @@
     const pdf=await lib.getDocument({data:new Uint8Array(await file.arrayBuffer()),isEvalSupported:false}).promise;
     try{const paginas=[];for(let n=1;n<=pdf.numPages;n++){const pg=await pdf.getPage(n),ct=await pg.getTextContent();const rows=[];for(const i of ct.items){if(!i.str?.trim())continue;const y=i.transform[5];let row=rows.find(r=>Math.abs(r.y-y)<2);if(!row){row={y,items:[]};rows.push(row);}row.items.push(i);}paginas.push(rows.sort((a,b)=>b.y-a.y).map(r=>r.items.sort((a,b)=>a.transform[4]-b.transform[4]).map(i=>i.str.trim()).join(' ')).join('\n'));}const texto=paginas.join('\n');try{return interpretarFaturaOCS(texto,tipo);}catch(e){const blob=new Blob([texto],{type:'text/plain;charset=utf-8'});const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download='diagnostico-fatura-OCS.txt';link.textContent='Baixar diagnóstico da leitura (TXT)';link.style.cssText='display:block;padding:8px;color:#233e78;text-decoration:underline';const area=document.querySelector('[data-ocs=progressoArea]');if(area){area.querySelector('[data-ocs-diagnostico]')?.remove();link.dataset.ocsDiagnostico='1';area.append(link);link.addEventListener('click',()=>setTimeout(()=>{URL.revokeObjectURL(url);link.remove();},1000),{once:true});}else URL.revokeObjectURL(url);throw e;}}finally{await pdf.destroy();}
   }
+  // Fila local: somente dados interpretados, sem guardar os PDFs.
+  const CHAVE_LOTE='ocs_nfse_lote_3528';
+  const lerLote=()=>{try{return JSON.parse(localStorage.getItem(CHAVE_LOTE)||'null');}catch{return null;}};
+  const salvarLote=q=>localStorage.setItem(CHAVE_LOTE,JSON.stringify(q));
+  const donoLote=()=>{let id=sessionStorage.getItem('ocs_lote_aba');if(!id){id=crypto.randomUUID();sessionStorage.setItem('ocs_lote_aba',id);}return id;};
+  function loteAtivo(){const q=lerLote();return q&&q.indice<q.itens.length?q:null;}
+  function registrarSucessoLote(){
+    const q=loteAtivo(), f=lerFluxo();
+    if(!q||q.dono!==donoLote()||q.estado!=='processando'||f?.loteId!==q.itens[q.indice].id||f.etapa!=='revisao'||!(ehPaginaSucessoNFSe()||(/\/DPS\/NFSe\/Index/i.test(location.pathname)&&document.querySelector('a#btnNovaNFSe[href="/EmissorNacional/DPS/Pessoas"]'))))return;
+    const chave=extrairChaveAcesso();
+    if(chave&&q.chaves.includes(chave))return;
+    q.estado='emitida';q.comprovante={id:f.loteId,chave};salvarLote(q);
+  }
+  function concluirItemLote(q){
+    if(q.comprovante?.chave)q.chaves.push(q.comprovante.chave);
+    delete q.comprovante;q.indice++;q.estado='aguardando';salvarLote(q);
+    sessionStorage.removeItem(CHAVE_FLUXO);sessionStorage.removeItem(CHAVE_PROGRESSO);
+  }
+  function observarNovaEmissao(){
+    document.addEventListener('click',e=>{
+      if(e.isTrusted&&e.target.closest?.('#btnNovaNFSe'))registrarSucessoLote();
+    },true);
+    // O clique em Nova NFS-e registra a conclusão antes da navegação.
+  }
+  observarNovaEmissao();
   function criarPainelRapido() {
     if (document.getElementById(ID_PAINEL_RAPIDO)) return;
+    const filaInicial=loteAtivo();
+    if(location.pathname.includes("/DPS/Pessoas")&&filaInicial?.dono===donoLote()&&filaInicial.estado==='emitida'&&filaInicial.comprovante?.id===filaInicial.itens[filaInicial.indice].id)concluirItemLote(filaInicial);
     let f = lerFluxo();
-    if(location.pathname.includes('/DPS/Pessoas') && (!f?.ativo || f.etapa!=='iniciada')){sessionStorage.removeItem(CHAVE_FLUXO);sessionStorage.removeItem(CHAVE_PROGRESSO);f=null;}
+    if(location.pathname.includes('/DPS/Pessoas') && (!f?.ativo || f.etapa!=='iniciada') && !f?.loteId){sessionStorage.removeItem(CHAVE_FLUXO);sessionStorage.removeItem(CHAVE_PROGRESSO);f=null;}
     const d = (location.pathname.includes("/DPS/Pessoas") && !f?.ativo ? {} : f?.dados) || {};
     const painel = document.createElement('section');
     painel.id = ID_PAINEL_RAPIDO;
     painel.style.cssText = 'position:fixed;right:18px;top:100px;width:450px;max-width:calc(100vw - 24px);max-height:85vh;overflow:hidden;display:flex;flex-direction:column;z-index:2147483646;background:#fff;border:1px solid #b8c6dc;border-radius:12px;box-shadow:0 12px 35px #0003;font:13px Arial,sans-serif;color:#1e293b;';
     painel.innerHTML = `
       <div data-ocs="cabecalho" style="background:#334c8e;color:#fff;padding:12px;cursor:default;flex-shrink:0;display:flex;justify-content:space-between;align-items:center;user-select:none">
-        <strong>OCS <span class="ocs-subtitle">/ Emissão rápida</span> <small>3.5.27</small></strong><span class="ocs-window-actions"><button type="button" data-ocs="alternar" title="Minimizar" aria-label="Minimizar"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/></svg></button><button type="button" data-ocs="fechar" title="Fechar e suspender automação" aria-label="Fechar e suspender automação"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 6 12 12M18 6 6 18"/></svg></button></span>
+        <strong>OCS <span class="ocs-subtitle">/ Emissão rápida</span> <small>3.5.31</small></strong><span class="ocs-window-actions"><button type="button" data-ocs="alternar" title="Minimizar" aria-label="Minimizar"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/></svg></button><button type="button" data-ocs="fechar" title="Fechar e suspender automação" aria-label="Fechar e suspender automação"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 6 12 12M18 6 6 18"/></svg></button></span>
       </div>
       <div data-ocs="progressoArea" style="padding:8px 12px;background:#f1f5f9;flex-shrink:0"><div data-ocs="progressoTexto" role="status" style="font-size:12px;margin-bottom:4px"></div><progress data-ocs="progresso" max="100" value="0" style="width:100%;height:12px;accent-color:#334c8e"></progress></div>
       <div data-ocs="corpo" style="padding:12px;display:grid;gap:8px;min-height:0;overflow-y:auto;overflow-x:hidden;flex:1 1 auto;align-content:start">
-        <div style="grid-column:1/-1;display:flex;gap:8px;justify-content:flex-start;flex-wrap:wrap"><button type="button" data-ocs="importar" style="width:auto;min-width:0;padding:6px 12px;font-size:12px;background:#233e78;color:white">Importar fatura</button><button type="button" data-ocs="importarPedido" style="width:auto;min-width:0;padding:6px 12px;font-size:12px;background:#233e78;color:white">Importar pedido</button></div><input type="file" data-ocs="pdf" accept="application/pdf,.pdf" hidden><label>CPF / CNPJ<input data-ocs="documento" inputmode="numeric" autocomplete="off" style="width:100%;box-sizing:border-box;padding:8px" /></label>
+        <div style="grid-column:1/-1;display:flex;gap:8px;justify-content:flex-start;flex-wrap:wrap"><button type="button" data-ocs="importar" style="width:auto;min-width:0;padding:6px 12px;font-size:12px;background:#233e78;color:white">Importar fatura</button><button type="button" data-ocs="importarPedido" style="width:auto;min-width:0;padding:6px 12px;font-size:12px;background:#233e78;color:white">Importar pedido</button><button type="button" data-ocs="lote" style="width:auto;padding:6px 12px;font-size:12px;background:#233e78;color:white">Emissão em lote</button></div><div data-ocs="fila" style="grid-column:1/-1;background:#e8eef9;padding:10px;border-radius:8px" hidden></div><input type="file" data-ocs="pdf" accept="application/pdf,.pdf" hidden><label>CPF / CNPJ<input data-ocs="documento" inputmode="numeric" autocomplete="off" style="width:100%;box-sizing:border-box;padding:8px" /></label>
         <label>Razão social (somente se não localizada)<input data-ocs="tomador" autocomplete="off" style="width:100%;box-sizing:border-box;padding:8px" /></label>
         <div data-ocs="endCadastro" style="display:grid;grid-template-columns:1fr 1fr;gap:6px"></div><label>Município do serviço<select data-ocs="municipio" style="width:100%;padding:8px"><option value="">Selecione...</option>
           <option value="Diadema/SP">Diadema/SP</option><option value="São Bernardo do Campo/SP">São Bernardo do Campo/SP</option><option value="São Paulo/SP">São Paulo/SP</option></select></label>
@@ -1989,7 +2015,7 @@
       }
       destacarEndereco();
     },350);
-    el('limpar').onclick=()=>{if(fluxoExecutando||consultaOCS||liveBusy)return;clearTimeout(timerLive);cadastroConfirmado=null; fluxoCancelado=true;sessionStorage.removeItem(CHAVE_FLUXO);sessionStorage.removeItem(CHAVE_PROGRESSO);painel.dataset.ocsDescartado='1';manterPainel.disconnect();painel.remove();criarPainelRapido();};
+    el('limpar').onclick=()=>{if(loteAtivo())return mensagemFluxo('Cancele a fila antes de limpar o painel.','erro');if(fluxoExecutando||consultaOCS||liveBusy)return;clearTimeout(timerLive);cadastroConfirmado=null; fluxoCancelado=true;sessionStorage.removeItem(CHAVE_FLUXO);sessionStorage.removeItem(CHAVE_PROGRESSO);painel.dataset.ocsDescartado='1';manterPainel.disconnect();painel.remove();criarPainelRapido();};
     const taxas=taxasOCS();el('simples').value=d.mes===mesOCS()?d.simples||'':taxas.simples||'';
     el('iss').checked=!!d.iss;
     el('taxaISS').value=d.mes===mesOCS()?d.taxaISS||'':taxas.iss?.[el('municipio').value]||'';
@@ -2045,6 +2071,7 @@
     });
     painel.querySelector('[data-ocs="iniciar"]').addEventListener('click', () => {
       const dados = obterDadosPainel();
+      const q=loteAtivo();if(q&& (q.dono!==donoLote()||painel.dataset.loteId!==q.itens[q.indice].id||dados.documento!==q.itens[q.indice].documento||Math.abs(numeroValor(dados.valor)-numeroValor(q.itens[q.indice].total))>0.005)){mensagemFluxo('Dados não correspondem à fatura atual da fila.','erro');return;}
       const erro = validarDados(dados);
       if (erro) { mensagemFluxo(erro, 'erro'); return; }
       if(fluxoExecutando||liveBusy||consultaOCS){mensagemFluxo('Aguarde a sincronização terminar.');return;}clearTimeout(timerLive);
@@ -2054,25 +2081,32 @@
       }
       const t=taxasOCS();t.simples=dados.simples;if(dados.iss)t.iss[dados.municipio]=dados.taxaISS;localStorage.setItem('ocs_taxas_351',JSON.stringify(t));
       fluxoCancelado = false;
-      salvarFluxo({ ativo: true, dados, inicio: Date.now(), etapa: 'iniciada' });
+      if(q){q.estado='processando';salvarLote(q);}
+      salvarFluxo({ ativo: true, dados, inicio: Date.now(), etapa: 'iniciada', loteId:painel.dataset.loteId||null });
       progressoOCS(location.pathname.includes('/DPS/Servico')?35:location.pathname.includes('/DPS/Tributacao')?70:0,'Iniciando preenchimento...');
       mensagemFluxo('Dados registrados. Iniciando preenchimento...');
       agendarFluxo();
     });
     let tipoImportacao='fatura';
-    const abrirImportacao=tipo=>{if(el('importar').disabled)return;if(!location.pathname.includes('/DPS/Pessoas')||fluxoExecutando||consultaOCS||liveBusy||lerFluxo()?.ativo){mensagemFluxo('Abra uma nova DPS na etapa Pessoas antes de importar.','erro');return;}tipoImportacao=tipo;el('pdf').click();};
+    const abrirImportacao=tipo=>{if(el('importar').disabled)return;if(loteAtivo()){mensagemFluxo('Finalize ou cancele a fila antes de importar individualmente.','erro');return;}if(!location.pathname.includes('/DPS/Pessoas')||fluxoExecutando||consultaOCS||liveBusy||lerFluxo()?.ativo){mensagemFluxo('Abra uma nova DPS na etapa Pessoas antes de importar.','erro');return;}tipoImportacao=tipo;el('pdf').click();};
     el('importar').onclick=()=>abrirImportacao('fatura');
     el('importarPedido').onclick=()=>abrirImportacao('pedido');
     el('pdf').onchange=async()=>{
       const file=el('pdf').files[0];el('pdf').value='';if(!file)return;
       el('importar').disabled=true;el('importarPedido').disabled=true;el('iniciar').disabled=true;
       try{
-        progressoOCS(5,'Lendo documento PDF...');const x=await lerPDFOCS(file,tipoImportacao);
+        progressoOCS(5,'Lendo documento PDF...');const x=await lerPDFOCS(file,tipoImportacao);await aplicarImportacao(x);
+      }catch(e){pararFluxo('Importação: '+e.message);}finally{el('importar').disabled=false;el('importarPedido').disabled=false;el('iniciar').disabled=false;}
+    };
+    async function aplicarImportacao(x,tributacao=null){
+        let resposta=tributacao;
+        if(!resposta){
         const dlg=document.createElement('dialog');dlg.style.cssText='border:0;border-radius:14px;padding:24px;max-width:90vw;width:420px;z-index:2147483647;font:14px system-ui';
         dlg.innerHTML='<form method="dialog"><h3>Confirmar tributação</h3><p data-resumo></p><label>Retenção de ISS pelo tomador<select required name="ret"><option value="">Selecione</option><option value="sim">Sim</option><option value="nao">Não</option></select></label><p><label>Alíquota ISS (%) <input required name="iss" inputmode="decimal"></label></p><p><label>Alíquota Simples (%) <input required name="sn" inputmode="decimal"></label></p><button value="ok">Confirmar e preencher</button> <button value="cancel" formnovalidate>Cancelar</button></form>';
         dlg.querySelector('[data-resumo]').textContent=x.id+' · '+x.nome+' · R$ '+x.total; if(x.tipoDocumento==='pedido'){const aviso=document.createElement('p');aviso.textContent='Confirme que o endereço do comprovante corresponde ao local do serviço e que o pedido pode ser faturado.';dlg.querySelector('[data-resumo]').after(aviso);} if(x.itens.some(i=>i.tipo==='personalizada')){const aviso=document.createElement('p');aviso.textContent='Item personalizado: confirme se o código de serviço 07.09.01 é aplicável antes de continuar. Se não for, cancele e revise a classificação manualmente.';dlg.querySelector('[data-resumo]').after(aviso);}
         const form=dlg.querySelector('form'),t=taxasOCS();form.elements.iss.value=t.iss?.[x.municipio]||'';form.elements.sn.value=t.simples||'';
-        document.body.append(dlg);const resposta=await new Promise(resolve=>{dlg.addEventListener('close',()=>resolve(dlg.returnValue==='ok'?{iss:form.elements.ret.value==='sim',taxaISS:form.elements.iss.value,simples:form.elements.sn.value}:null),{once:true});dlg.showModal();});dlg.remove();if(!resposta)return;
+        document.body.append(dlg);resposta=await new Promise(resolve=>{dlg.addEventListener('close',()=>resolve(dlg.returnValue==='ok'?{iss:form.elements.ret.value==='sim',taxaISS:form.elements.iss.value,simples:form.elements.sn.value}:null),{once:true});dlg.showModal();});dlg.remove();}
+        if(!resposta)return false;
         if(![resposta.taxaISS,resposta.simples].every(v=>/^\d{1,2}(?:[,.]\d{1,2})?$/.test(v)&&numeroValor(v)>0&&numeroValor(v)<=100))throw Error('Alíquotas inválidas.');
         fluxoCancelado=false;cadastroConfirmado=null;enderecoConsultado=false;editadosEndereco.clear();
         el('documento').value=x.documento;el('municipio').value=x.municipio;atualizarCodigo();el('itens').replaceChildren();x.itens.forEach(adicionar);el('iss').checked=resposta.iss;el('taxaISS').value=resposta.taxaISS;el('simples').value=resposta.simples;
@@ -2093,9 +2127,53 @@
         editadosEndereco.clear();mostrarEndereco({endCadastro:lerEnderecoOCS()});atualizar();
         if(faltasEnderecoOCS(lerEnderecoOCS()).length)throw Error('Endereço obrigatório incompleto. Confira os dados do portal sem substituir os campos existentes.');
         mensagemFluxo(localizado?'Endereço oficial preservado.':'Endereço preenchido a partir da fatura.','ok');
-        painel.dataset.importacaoOficial='1';el('iniciar').disabled=false;el('iniciar').click();
-      }catch(e){pararFluxo('Importação: '+e.message);}finally{el('importar').disabled=false;el('importarPedido').disabled=false;el('iniciar').disabled=false;}
-    };
+        painel.dataset.importacaoOficial='1';el('iniciar').disabled=false;el('iniciar').click();return !!lerFluxo()?.ativo;
+    }
+    let loteBusy=false;
+    function renderFila(){
+      const q=lerLote(), a=el('fila');a.replaceChildren();a.hidden=!q;if(!q)return;
+      const titulo=document.createElement('strong');titulo.textContent=q.indice>=q.itens.length?'Emissão em lote concluída!':`Fila: ${q.indice} de ${q.itens.length} emitidas`;a.append(titulo);
+      const lista=document.createElement('div');lista.style.cssText='max-height:140px;overflow:auto;margin:6px 0';
+      q.itens.forEach((x,i)=>{const r=document.createElement('div');r.textContent=(i<q.indice?'Emitida':i===q.indice?'Atual':'Pendente')+' · '+x.id+' · '+x.nome+' · R$ '+x.total;lista.append(r);});a.append(lista);
+      const botao=(txt,fn)=>{const b=document.createElement('button');b.type='button';b.textContent=txt;b.onclick=fn;a.append(b);};
+      if(q.indice<q.itens.length){
+        if(q.estado==='processando'&&location.pathname.includes('/DPS/Pessoas'))botao('Confirmar nota já emitida',()=>{
+          const atual=loteAtivo();if(!atual||atual.dono!==donoLote()||atual.estado!=='processando'||atual.itens[atual.indice].id!==q.itens[q.indice].id||loteBusy||fluxoExecutando||consultaOCS||liveBusy||lerFluxo()?.ativo)return;
+          if(camposTomador().doc?.value.trim())return mensagemFluxo('Abra uma nova DPS vazia.','erro');
+          if(!confirm('Confira a nota no portal. Confirma que a fatura '+atual.itens[atual.indice].id+' (R$ '+atual.itens[atual.indice].total+') já foi emitida? Esta ação avança a fila sem emitir novamente.'))return;
+          concluirItemLote(atual);delete painel.dataset.loteId;renderFila();carregarFila();
+        });
+        botao('Retomar fila',()=>{if(loteBusy||fluxoExecutando||consultaOCS||liveBusy||lerFluxo()?.ativo)return;if(!location.pathname.includes('/DPS/Pessoas'))return mensagemFluxo('Retome na etapa Pessoas.','erro');if(q.estado==='processando')return mensagemFluxo('Nota em processamento. Confira o portal antes de cancelar ou continuar manualmente.','erro');if(q.dono!==donoLote()&&!confirm('Retomar fila nesta aba? Feche a aba anterior para evitar duplicidade.'))return;q.dono=donoLote();q.estado='aguardando';salvarLote(q);carregarFila();});
+      }
+      botao(q.indice>=q.itens.length?'Limpar resumo':'Cancelar fila',()=>{if(loteBusy||fluxoExecutando||consultaOCS||lerFluxo()?.ativo)return;if(confirm('Remover a fila local? Notas já emitidas não serão canceladas.')){localStorage.removeItem(CHAVE_LOTE);delete painel.dataset.loteId;renderFila();}});
+    }
+    async function carregarFila(){
+      const q=loteAtivo();if(!q||q.dono!==donoLote()||q.estado!=='aguardando'||loteBusy||!location.pathname.includes('/DPS/Pessoas')||lerFluxo()?.ativo)return;
+      if(camposTomador().doc?.value.replace(/\D/g,'') && camposTomador().doc.value.replace(/\D/g,'')!==q.itens[q.indice].documento)return mensagemFluxo('Abra uma DPS vazia antes de retomar a fila.','erro');
+      loteBusy=true;el('lote').disabled=el('importar').disabled=el('importarPedido').disabled=el('iniciar').disabled=true;
+      try{const x=q.itens[q.indice];q.estado='processando';salvarLote(q);painel.dataset.loteId=x.id;renderFila();const ok=await aplicarImportacao(x,(q.tributacao?.modo==='unica'||(q.indice===0&&q.tributacao?.modo==='individual'&&q.tributacao.primeiraConfirmada===true))&&q.tributacao.mes===mesOCS()&&!x.itens.some(i=>i.tipo==='personalizada')?q.tributacao.dados:null);if(!ok){q.estado='pausado';salvarLote(q);mensagemFluxo('Fila pausada. Retome para confirmar a tributação.');}}
+      catch(e){q.estado='pausado';salvarLote(q);pararFluxo('Fila: '+e.message);}
+      finally{loteBusy=false;el('lote').disabled=el('importar').disabled=el('importarPedido').disabled=el('iniciar').disabled=false;renderFila();}
+    }
+    async function configurarTributacaoLote(itens){
+      const dlg=document.createElement('dialog');dlg.style.cssText='border:0;border-radius:14px;padding:24px;width:440px;max-width:90vw;font:14px system-ui';
+      dlg.innerHTML=`<form method="dialog"><h3>Tributação da emissão em lote</h3><p>${itens.length} faturas selecionadas</p><p><label><input type="radio" name="modo" value="individual" checked> Confirmar individualmente cada nota</label></p><p><label><input type="radio" name="modo" value="unica"> Usar a mesma tributação para todas</label></p><fieldset><p data-orientacao></p><p data-primeira></p><label>Retenção ISS <select name="ret"><option value="">Selecione</option><option value="sim">Sim</option><option value="nao">Não</option></select></label><p><label>Alíquota ISS (%) <input name="iss" inputmode="decimal"></label></p><p><label>Alíquota Simples (%) <input name="sn" inputmode="decimal"></label></p></fieldset><p>Itens personalizados exigem confirmação individual do código de serviço.</p><p data-erro style="color:#b91c1c"></p><button value="ok">Iniciar emissão em lote</button> <button value="cancel" formnovalidate>Cancelar</button></form>`;
+      const form=dlg.querySelector('form'), campos=form.querySelector('fieldset'),t=taxasOCS();
+      form.elements.iss.value=t.iss?.[itens[0].municipio]||'';form.elements.sn.value=t.simples||'';
+      const atualizarModo=()=>{const unica=form.elements.modo.value==='unica';campos.querySelector('[data-orientacao]').textContent=unica?'Confirme que a retenção e as alíquotas são aplicáveis a todas as faturas, inclusive em municípios diferentes.':'Confirme a tributação da primeira fatura. As próximas serão confirmadas individualmente.';campos.querySelector('[data-primeira]').textContent=unica?'':itens[0].id+' · '+itens[0].nome+' · R$ '+itens[0].total;};form.addEventListener('change',atualizarModo);atualizarModo();
+      form.addEventListener('submit',e=>{if(e.submitter?.value==='cancel')return;const vals=[form.elements.iss.value,form.elements.sn.value];if(!form.elements.ret.value||!vals.every(v=>/^\d{1,2}(?:[,.]\d{1,2})?$/.test(v)&&numeroValor(v)>0&&numeroValor(v)<=100)){e.preventDefault();dlg.querySelector('[data-erro]').textContent='Selecione a retenção e informe alíquotas válidas.';}});
+      document.body.append(dlg);const resposta=await new Promise(resolve=>{dlg.addEventListener('close',()=>resolve(dlg.returnValue!=='ok'?null:{modo:form.elements.modo.value,primeiraConfirmada:true,mes:mesOCS(),dados:{iss:form.elements.ret.value==='sim',taxaISS:form.elements.iss.value,simples:form.elements.sn.value}}),{once:true});dlg.showModal();});dlg.remove();return resposta;
+    }
+    const entradaLote=document.createElement('input');entradaLote.type='file';entradaLote.multiple=true;entradaLote.accept='.pdf,application/pdf';entradaLote.hidden=true;painel.append(entradaLote);
+    el('lote').onclick=()=>{if(loteBusy||loteAtivo()||fluxoExecutando||consultaOCS||liveBusy||lerFluxo()?.ativo||!location.pathname.includes('/DPS/Pessoas'))return mensagemFluxo('Abra uma nova emissão sem fila ativa.','erro');entradaLote.click();};
+    entradaLote.onchange=async()=>{const arquivos=[...entradaLote.files];entradaLote.value='';if(!arquivos.length)return;loteBusy=true;el('lote').disabled=el('importar').disabled=el('importarPedido').disabled=el('iniciar').disabled=true;
+      try{const itens=[],ids=new Set();for(const [i,arq] of arquivos.entries()){progressoOCS(5,`Lendo fatura ${i+1}/${arquivos.length}: ${arq.name}`);let x;try{x=await lerPDFOCS(arq,'fatura');}catch(e){throw Error(arq.name+': '+e.message);}if(ids.has(x.id))throw Error('Fatura duplicada: '+x.id);ids.add(x.id);itens.push(x);}const tributacao=await configurarTributacaoLote(itens);if(!tributacao)return;salvarLote({dono:donoLote(),itens,indice:0,estado:'aguardando',chaves:[],tributacao});}
+      catch(e){mensagemFluxo('Lote não iniciado: '+e.message,'erro');return;}
+      finally{loteBusy=false;el('lote').disabled=el('importar').disabled=el('importarPedido').disabled=el('iniciar').disabled=false;renderFila();}
+      carregarFila();};
+    if(f?.loteId)painel.dataset.loteId=f.loteId;
+    renderFila();if(loteAtivo()?.estado==='aguardando')setTimeout(carregarFila,1000);
+
     if (f?.erro) mensagemFluxo(f.erro, 'erro');
     else if (f?.etapa === 'revisao') mensagemFluxo('Revisão final: confira os dados antes de emitir.', 'ok');
   }
@@ -2134,6 +2212,7 @@
   function fecharAvisoOCS(){for(const caixa of document.querySelectorAll('.jconfirm-box')){if(!caixa.getClientRects().length||!normalizar(caixa.innerText).includes('nao foi possivel recuperar as informacoes do contribuinte no simples nacional'))continue;const b=[...caixa.querySelectorAll('.jconfirm-buttons button.btn-blue')].find(e=>normalizar(e.textContent)==='fechar');if(b){falhaSimplesOCS=true;b.click();mensagemFluxo('Falha na consulta ao Simples Nacional. Confira os dados tributários antes de avançar.','erro');}}}
   setInterval(fecharAvisoOCS,350);
   async function avancarCadastroOCS(r){
+    if(loteAtivo())return;
     await prepararPessoasOCS();
     if(fluxoCancelado||!location.pathname.includes('/DPS/Pessoas'))return;
     // A falha anterior não é permanente: verificar o estado atual do regime.
