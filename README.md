@@ -1,6 +1,6 @@
 # NFS-e OCS | Emissão Rápida
 
-![Versão](https://img.shields.io/badge/versão-3.5.31-233c70) ![Plataforma](https://img.shields.io/badge/plataforma-Tampermonkey-333333) ![Idioma](https://img.shields.io/badge/idioma-PT--BR-16834a)
+![Versão](https://img.shields.io/badge/versão-3.5.36-233c70) ![Plataforma](https://img.shields.io/badge/plataforma-Tampermonkey-333333) ![Idioma](https://img.shields.io/badge/idioma-PT--BR-16834a)
 
 Automação de preenchimento assistido de notas fiscais de serviço no Portal Nacional da NFS-e, desenvolvida para a operação da OCS Remoção de Entulhos.
 
@@ -17,6 +17,14 @@ Automação de preenchimento assistido de notas fiscais de serviço no Portal Na
 - Avanço até a revisão final, sem emissão definitiva automática.
 
 - Emissão em lote com tributação individual ou compartilhada.
+
+## Melhorias da versão 3.5.36
+
+- Normalização de números de imóveis para agrupamento de serviços.
+- Descrição genérica de serviços não reconhecidos, com quantidade, endereço e valor unitário.
+- Exclusão de itens zerados e tratamento de linhas de desconto.
+- Compatibilidade com cabeçalhos de pedido com dois-pontos.
+- Inicialização do portal antes da consulta do tomador.
 
 ## Instalação
 
