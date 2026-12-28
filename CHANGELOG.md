@@ -1,5 +1,20 @@
 # Histórico de versões
 
+## 3.5.36
+- Correção da inicialização dos campos do portal antes da consulta do tomador.
+
+## 3.5.35
+- Compatibilidade com cabeçalhos PEDIDO com dois-pontos.
+
+## 3.5.34
+- Exclusão de itens zerados e linhas de desconto da descrição.
+
+## 3.5.33
+- Descrição genérica de serviços não reconhecidos.
+
+## 3.5.32
+- Normalização dos zeros à esquerda no número do imóvel para agrupamento.
+
 ## 3.5.31
 
 - Campos de retenção e alíquotas disponíveis nos dois modos de tributação do lote.
