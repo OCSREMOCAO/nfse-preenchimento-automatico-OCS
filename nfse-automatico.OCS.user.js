@@ -1,7 +1,7 @@
 // ==UserScript==
  // @name         NFS-e - Preenchimento Automático OCS
  // @namespace    nfse-automacao-local
- // @version      3.5.31
+ // @version      3.5.36
  // @author       Tarcísio Silveira
  // @description  Painel flutuante de emissão assistida, preenchimento sequencial e revisão obrigatória; mantém automações OCS
  // @match        https://www.nfse.gov.br/EmissorNacional/*
@@ -1715,7 +1715,7 @@
     const v=k=>p.querySelector('[data-ocs="'+k+'"]')?.value?.trim()||'';
     const itens=[...p.querySelectorAll('[data-item]')].map(r=>{const get=k=>r.querySelector('[data-k="'+k+'"]')?.value||'';return {tipo:get('tipo'),quantidade:Number(get('q')),endereco:get('end').trim(),unitario:get('unit'),dias:get('dias'),livre:get('livre').trim()};});
     const br=n=>n.toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});
-    const descricao=itens.map(i=>{const fim=` (${i.endereco}), VALOR UNITÁRIO R$ ${br(Number.isFinite(numeroValor(i.unitario))?numeroValor(i.unitario):0)}.`;switch(i.tipo){case 'remocao':return `PRESTAÇÃO DE SERVIÇO DE REMOÇÃO DE ENTULHO COM CAÇAMBAS ESTACIONÁRIAS.\nQUANTIDADE (${i.quantidade}) VIAGEM(NS) DE ENTULHO`+fim;case 'renovacao':return `RENOVAÇÃO DO PERÍODO DE LOCAÇÃO DE CAÇAMBAS ESTACIONÁRIAS. QUANTIDADE (${i.quantidade}) CAÇAMBA(S),`+fim;case 'perdida':return `COBRANÇA REFERENTE À VIAGEM PERDIDA. QUANTIDADE (${i.quantidade}) VIAGEM(NS)`+fim;case 'danificada':return `COBRANÇA REFERENTE À CAÇAMBA ESTACIONÁRIA DANIFICADA. QUANTIDADE (${i.quantidade}) CAÇAMBA(S)`+fim;default:return i.livre;}}).join('\n\n');
+    const descricao=itens.map(i=>{const fim=` (${i.endereco}), VALOR UNITÁRIO R$ ${br(Number.isFinite(numeroValor(i.unitario))?numeroValor(i.unitario):0)}.`;switch(i.tipo){case 'remocao':return `PRESTAÇÃO DE SERVIÇO DE REMOÇÃO DE ENTULHO COM CAÇAMBAS ESTACIONÁRIAS.\nQUANTIDADE (${i.quantidade}) VIAGEM(NS) DE ENTULHO`+fim;case 'renovacao':return `RENOVAÇÃO DO PERÍODO DE LOCAÇÃO DE CAÇAMBAS ESTACIONÁRIAS. QUANTIDADE (${i.quantidade}) CAÇAMBA(S),`+fim;case 'perdida':return `COBRANÇA REFERENTE À VIAGEM PERDIDA. QUANTIDADE (${i.quantidade}) VIAGEM(NS)`+fim;case 'danificada':return `COBRANÇA REFERENTE À CAÇAMBA ESTACIONÁRIA DANIFICADA. QUANTIDADE (${i.quantidade}) CAÇAMBA(S)`+fim;default:return i.endereco&&!/\bQUANTIDADE\s*[:(]/i.test(i.livre)?i.livre.replace(/\s+/g,' ').trim().replace(/[.]+$/,'').toLocaleUpperCase('pt-BR')+'. QUANTIDADE ('+String(i.quantidade).padStart(2,'0')+')'+fim:i.livre;}}).join('\n\n');
     const centavos=itens.reduce((a,i)=>a+(Number.isFinite(i.quantidade)?i.quantidade:0)*Math.round((Number.isFinite(numeroValor(i.unitario))?numeroValor(i.unitario):0)*100),0);
     return {preservarEnderecoPortal:p.dataset.importacaoOficial==='1',documento:v('documento').replace(/\D/g,''),tomador:v('tomador'),endCadastro:Object.fromEntries(camposEnderecoOCS.map(([k])=>[k,v('cad-'+k)])),municipio:v('municipio'),itens,descricao,valor:br(centavos/100),iss:p.querySelector('[data-ocs="iss"]').checked,taxaISS:v('taxaISS'),simples:v('simples'),mes:mesOCS(),};
   }
@@ -1748,6 +1748,10 @@
     if(d.iss&&!(numeroValor(d.taxaISS)>0&&numeroValor(d.taxaISS)<=100))return 'Informe a alíquota de ISS vigente.';
     return '';
   }
+  // Normaliza somente o número do imóvel imediatamente antes do CEP (ou município).
+  function normalizarNumeroEnderecoOCS(endereco){
+    return String(endereco).replace(/(,\s*)0+(\d+)(?=\s*,\s*(?:\d{5}-?\d{3}\b|(?:Diadema|São Bernardo do Campo|São Paulo)\b))/i,'$1$2');
+  }
   function interpretarPedidoOCS(linhas){
     const texto=linhas.join('\n');
     const cab=texto.split(/INFORMA[CÇ][ÕO]ES DO PEDIDO/i)[0];
@@ -1755,7 +1759,7 @@
     const id=campo(/N\s*[º°o.]?\s*Pedido\s*:?\s*([\d.]+\.[A-Z0-9]+)/i);
     const documento=campo(/CPF\s*\/\s*CNPJ\s*:\s*([\d.\/-]+)/i).replace(/\D/g,'');
     const nome=campo(/^Nome\s*:\s*(.+)$/im);
-    const endereco=campo(/^Endere[cç]o\s*:\s*(.+)$/im);
+    const endereco=normalizarNumeroEnderecoOCS(campo(/^Endere[cç]o\s*:\s*(.+)$/im));
     const total=campo(/Total\s*\(\s*R\$\s*\)\s*:?\s*R\$\s*([\d.,]+)/i);
     const m=MUNICIPIOS.find(m=>normalizar(endereco).replace(/\s*-\s*sp$/i,'').endsWith(normalizar(m.busca.split('/')[0])));
     if(!id||![11,14].includes(documento.length)||!nome||!endereco||!m||!(numeroValor(total)>0))throw Error('Cabeçalho do pedido incompleto ou município não suportado.');
@@ -1769,7 +1773,8 @@
       const r=l.match(/^Ca[cç]amba\s+\d+(?:[,.]\d+)?\s*m[³3]\s+.*?\s+(\d+(?:[,.]\d+)?)\s+R\$\s*([\d.,]+)\s+R\$\s*([\d.,]+)$/i);
       if(!r){if(/R\$\s*\d/.test(l))throw Error('Item do pedido não reconhecido: '+l);continue;}
       const q=numeroValor(r[1]),u=numeroValor(r[2]),t=numeroValor(r[3]);
-      if(!Number.isInteger(q)||q<1||!(u>0)||Math.abs(q*u-t)>0.005)throw Error('Quantidade ou valor divergente no pedido.');
+      if(!Number.isInteger(q)||q<1||!Number.isFinite(u)||!Number.isFinite(t)||u<0||Math.abs(q*u-t)>0.005)throw Error('Quantidade ou valor divergente no pedido.');
+      if(u===0&&t===0)continue;
       const anterior=itens.find(i=>numeroValor(i.unitario)===u);if(anterior)anterior.quantidade+=q;else itens.push({tipo:'remocao',endereco,quantidade:q,unitario:r[2]});
     }
     if(!desconto||!itens.length||Math.abs(itens.reduce((n,i)=>n+i.quantidade*numeroValor(i.unitario),0)-numeroValor(total))>0.005)throw Error('Total ou desconto do pedido não confirmado.');
@@ -1787,7 +1792,7 @@
     const id=campo(/^FATURA\s+N\s*[º°o.]?\s*(\S+)/i), documento=campo(/^CPF\s*\/\s*CNPJ\s*:\s*([\d.\/-]+)/i).replace(/\D/g,'');
     const nome=campo(/^Cliente\s*:\s*(.+)/i);
     // NFKC e remoção de marcas combinantes apenas para localizar o rótulo.
-    const cabecalho=linhas.join(' ').split(/DETALHES\s+DA\s+FATURA|LISTA\s+DE\s+ITENS|\bPedido\s+\d/i)[0];
+    const cabecalho=linhas.join(' ').split(/DETALHES\s+DA\s+FATURA|LISTA\s+DE\s+ITENS|\bPedido\s*:?\s+\d/i)[0];
     const rotulo=/E\s*n\s*d\s*e\s*r\s*e\s*[cç]\s*o\s*:/i;
     const pos=cabecalho.match(rotulo);
     const end=pos?cabecalho.slice(pos.index+pos[0].length).trim():'';
@@ -1797,23 +1802,25 @@
     const itens=[];let endereco='', municipio='', pedidoTotal=0, somaPedido=0, pendentes=[], ultimoSimples=null, tabela=false, observacao=false;
     const fecharPedido=()=>{if(endereco&&Math.abs(somaPedido-pedidoTotal)>0.005)throw Error('Total do pedido divergente: itens R$ '+somaPedido.toFixed(2)+' / pedido R$ '+pedidoTotal.toFixed(2)+'.');};
     for(const original of linhas){
-      const pedido=original.match(/^Pedido\s+\S+:\s*(.+?)\s+R\$\s*([\d.,]+)$/i);
-      if(pedido){fecharPedido();endereco=pedido[1];pedidoTotal=numeroValor(pedido[2]);somaPedido=0;pendentes=[];ultimoSimples=null;tabela=false;observacao=false;const m=MUNICIPIOS.find(m=>normalizar(endereco).endsWith(normalizar(m.busca.replace('/SP',' - SP'))));if(!m||municipio&&municipio!==m.busca)throw Error('Município não suportado ou pedidos em municípios diferentes.');municipio=m.busca;continue;}
+      const pedido=original.match(/^Pedido\s*:?\s+\S+:\s*(.+?)\s+R\$\s*([\d.,]+)$/i);
+      if(pedido){fecharPedido();endereco=normalizarNumeroEnderecoOCS(pedido[1]);pedidoTotal=numeroValor(pedido[2]);somaPedido=0;pendentes=[];ultimoSimples=null;tabela=false;observacao=false;const m=MUNICIPIOS.find(m=>normalizar(endereco).endsWith(normalizar(m.busca.replace('/SP',' - SP'))));if(!m||municipio&&municipio!==m.busca)throw Error('Município não suportado ou pedidos em municípios diferentes.');municipio=m.busca;continue;}
       if(/^C[ÁA]LCULOS$/i.test(original)){fecharPedido();break;}
       if(!endereco)continue;
       if(/^Descri[cç][aã]o\s+Vol/i.test(original)){tabela=true;continue;}
-      const desconto=original.match(/Desconto\s*\(-R\$\)\s*R\$\s*([\d.,]+)\s*$/i);
+      const desconto=original.match(/Desconto\s*\(\s*-\s*R\s*\$\s*\)\s*R\s*\$\s*([\d.,]+)\s*$/i);
       if(desconto&&numeroValor(desconto[1])!==0)throw Error('Fatura com desconto: confira manualmente.');
       const l=desconto?original.slice(0,desconto.index).trim():original;
-      if(!l){if(desconto)observacao=true;continue;}
-      if(!tabela)continue;
+      if(!l){if(desconto){observacao=true;pendentes=[];ultimoSimples=null;}continue;}
+      if(!tabela||observacao)continue;
+      if(/^Desconto\b/i.test(l))throw Error('Linha de desconto não reconhecida: '+l);
       const r=l.match(/^Caçamba\s+(?:[A-Z]{1,8}\s*-\s*\d+\s+)?\d+(?:[,.]\d+)?\s*m[³3]\s+.+?\s+(\d+(?:[,.]\d+)?)\s+R\$\s*([\d.,]+)\s+R\$\s*([\d.,]+)$/i);
       const simples=!r&&!observacao?l.match(/^(?:(.+?)\s+)?(\d+(?:[,.]\d+)?)\s+R\$\s*([\d.,]+)\s+R\$\s*([\d.,]+)$/i):null;
-      if(r||simples){const v=r||simples, offset=r?0:1;const q=numeroValor(v[1+offset]),u=numeroValor(v[2+offset]),t=numeroValor(v[3+offset]);if(!Number.isInteger(q)||q<1||u<=0||Math.abs(q*u-t)>0.005)throw Error('Quantidade ou valor divergente.');
+      if(r||simples){const v=r||simples, offset=r?0:1;const q=numeroValor(v[1+offset]),u=numeroValor(v[2+offset]),t=numeroValor(v[3+offset]);if(!Number.isInteger(q)||q<1||!Number.isFinite(u)||!Number.isFinite(t)||u<0||Math.abs(q*u-t)>0.005)throw Error('Quantidade ou valor divergente.');
+        if(u===0&&t===0){pendentes=[];ultimoSimples=null;continue;}
         if(r){itens.push({tipo:'remocao',endereco,quantidade:q,unitario:v[2]});ultimoSimples=null;}
-        else{const titulo=[...pendentes,simples[1]].filter(Boolean).join(' ').trim();if(!titulo)throw Error('Item simples sem descrição identificada.');if(/^Caçamba\s+.*\bm3\b/i.test(titulo))throw Error('Formato de caçamba não reconhecido.');ultimoSimples={tipo:'personalizada',endereco,quantidade:q,unitario:v[3],livre:titulo+'\nQUANTIDADE: '+q+' · VALOR UNITÁRIO R$ '+v[3]+'\nLOCAL DO SERVIÇO: '+endereco};itens.push(ultimoSimples);}
+        else{const titulo=[...pendentes,simples[1]].filter(Boolean).join(' ').trim();if(!titulo)throw Error('Item simples sem descrição identificada.');if(/^Caçamba\s+.*\bm3\b/i.test(titulo))throw Error('Formato de caçamba não reconhecido.');ultimoSimples={tipo:'personalizada',endereco,quantidade:q,unitario:v[3],livre:titulo};itens.push(ultimoSimples);}
         pendentes=[];somaPedido+=t;continue;}
-      if(ultimoSimples){ultimoSimples.livre+='\n'+l;}else if(!itens.length||somaPedido===0){if(!/^COLETAS:|^A\/B\s*-|^Argamassa|^Cerâmicos|^Plástico/i.test(l))pendentes.push(l);}
+      if(ultimoSimples&&!observacao){ultimoSimples.livre+=' '+l;}else if(!itens.length||somaPedido===0){if(!/^COLETAS:|^A\/B\s*-|^Argamassa|^Cerâmicos|^Plástico/i.test(l))pendentes.push(l);}
       if(desconto)observacao=true;
     }fecharPedido();
     if(!itens.length||Math.abs(itens.reduce((n,i)=>n+i.quantidade*numeroValor(i.unitario),0)-numeroValor(total))>0.005)throw Error('Itens não correspondem ao total da fatura.');
@@ -1867,7 +1874,7 @@
     painel.style.cssText = 'position:fixed;right:18px;top:100px;width:450px;max-width:calc(100vw - 24px);max-height:85vh;overflow:hidden;display:flex;flex-direction:column;z-index:2147483646;background:#fff;border:1px solid #b8c6dc;border-radius:12px;box-shadow:0 12px 35px #0003;font:13px Arial,sans-serif;color:#1e293b;';
     painel.innerHTML = `
       <div data-ocs="cabecalho" style="background:#334c8e;color:#fff;padding:12px;cursor:default;flex-shrink:0;display:flex;justify-content:space-between;align-items:center;user-select:none">
-        <strong>OCS <span class="ocs-subtitle">/ Emissão rápida</span> <small>3.5.31</small></strong><span class="ocs-window-actions"><button type="button" data-ocs="alternar" title="Minimizar" aria-label="Minimizar"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/></svg></button><button type="button" data-ocs="fechar" title="Fechar e suspender automação" aria-label="Fechar e suspender automação"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 6 12 12M18 6 6 18"/></svg></button></span>
+        <strong>OCS <span class="ocs-subtitle">/ Emissão rápida</span> <small>3.5.36</small></strong><span class="ocs-window-actions"><button type="button" data-ocs="alternar" title="Minimizar" aria-label="Minimizar"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/></svg></button><button type="button" data-ocs="fechar" title="Fechar e suspender automação" aria-label="Fechar e suspender automação"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 6 12 12M18 6 6 18"/></svg></button></span>
       </div>
       <div data-ocs="progressoArea" style="padding:8px 12px;background:#f1f5f9;flex-shrink:0"><div data-ocs="progressoTexto" role="status" style="font-size:12px;margin-bottom:4px"></div><progress data-ocs="progresso" max="100" value="0" style="width:100%;height:12px;accent-color:#334c8e"></progress></div>
       <div data-ocs="corpo" style="padding:12px;display:grid;gap:8px;min-height:0;overflow-y:auto;overflow-x:hidden;flex:1 1 auto;align-content:start">
@@ -2022,7 +2029,7 @@
     function atualizar(){destacarEndereco();const x=obterDadosPainel();el('preview').value=x.descricao;el('total').textContent='Total R$ '+x.valor;el('issbox').style.display=x.iss?'block':'none';}
     function adicionar(i={}){const r=document.createElement('div');r.dataset.item='1';r.style.cssText='border:1px solid #ccd5e5;padding:8px;margin:6px 0;display:grid;gap:5px';r.innerHTML=`<select data-k="tipo"><option value="remocao">Remoção de entulho</option><option value="renovacao">Renovação</option><option value="perdida">Viagem perdida</option><option value="danificada">Caçamba danificada</option><option value="personalizada">Personalizada</option></select><label>Endereço<input data-k="end" style="width:100%"></label><label>Quantidade<input data-k="q" type="number" min="1" style="width:100%"></label><label>Valor unitário R$<input data-k="unit" style="width:100%"></label><label>Descrição livre<textarea data-k="livre" style="width:100%"></textarea></label><button type="button">Excluir item</button>`;
       const k=x=>r.querySelector('[data-k="'+x+'"]');for(const [a,b] of Object.entries({tipo:i.tipo||'remocao',end:i.endereco||'',q:i.quantidade||1,unit:i.unitario||'',livre:i.livre||''}))k(a).value=b;
-      const vis=()=>{k('livre').parentElement.hidden=k('tipo').value!=='personalizada';k('end').parentElement.hidden=k('tipo').value==='personalizada';};r.addEventListener('change',vis);r.querySelector('button').onclick=()=>{r.remove();atualizar();agendarLive();};el('itens').appendChild(r);vis();atualizar();}
+      const vis=()=>{k('livre').parentElement.hidden=k('tipo').value!=='personalizada';k('end').parentElement.hidden=false;};r.addEventListener('change',vis);r.querySelector('button').onclick=()=>{r.remove();atualizar();agendarLive();};el('itens').appendChild(r);vis();atualizar();}
     painel.addEventListener('input',e=>{atualizar();if(e.target!==el('documento'))agendarLive();});painel.addEventListener('change',e=>{atualizar();if(e.target!==el('documento'))agendarLive();});el('add').onclick=()=>adicionar();
     let timerConsulta;
     el('documento').addEventListener('input',()=>{
@@ -2243,15 +2250,25 @@
     if(preparoPessoasOCS)return preparoPessoasOCS;
     preparoPessoasOCS=(async()=>{
       marcarIBSCBS();
-      for(let i=0;i<30;i++){
+      for(let i=0;i<80;i++){
         const c=[...document.querySelectorAll('input')].find(e=>/competencia/i.test(e.id+' '+e.name));
-        if(c&&!c.disabled&&!c.readOnly){if(!c.value)preencherCompetencia();break;}
-        await esperar(200);
+        if(c&&!c.disabled&&!c.readOnly){if(!c.value)preencherCompetencia();if(c.value)break;}
+        await esperar(250);
       }
-      await esperar(1200);
-      if(falhaSimplesOCS||erroSimplesOCS()){mensagemFluxo('Portal não conseguiu consultar o Simples Nacional. Confira antes de avançar.','erro');return false;}
-      selecionarRegime();return true;
-    })();
+      const rotulo=r=>normalizar([...r.labels||[]].map(l=>l.textContent).join(' ')||r.closest('label')?.textContent||'').trim();
+      for(let i=0;i<100;i++){
+        const radios=[...document.querySelectorAll('input[type="radio"]')].filter(r=>!r.closest('#'+ID_PAINEL_RAPIDO)&&!r.disabled);
+        const prestador=radios.find(r=>/^prestador\s*\/\s*fornecedor$/.test(rotulo(r)));
+        if(prestador&&!prestador.checked){prestador.click();await esperar(500);continue;}
+        const doc=camposTomador().doc;
+        if(doc&&!doc.disabled&&!doc.readOnly&&doc.getClientRects().length&&!window.jQuery?.active){
+          if(falhaSimplesOCS||erroSimplesOCS()){mensagemFluxo('Portal não conseguiu consultar o Simples Nacional. Confira antes de avançar.','erro');return false;}
+          selecionarRegime();return true;
+        }
+        await esperar(250);
+      }
+      mensagemFluxo('Portal não liberou os campos do tomador. Confira competência e Prestador/Fornecedor.','erro');return false;
+    })().finally(()=>{preparoPessoasOCS=null;});
     return preparoPessoasOCS;
   }
   async function liberarEnderecoOCS(){
@@ -2266,7 +2283,8 @@
   async function consultarTomador(d){
     if (!/^(?:\d{11}|\d{14})$/.test(d?.documento || '')) throw Error('Informe CPF/CNPJ completo antes da consulta.');
     if (!location.pathname.includes('/DPS/Pessoas')) throw Error('Consulta disponível na etapa Pessoas.');
-    let c;for(let i=0;i<40;i++){const x=camposTomador();if(x.brasil&&!x.brasil.checked){x.brasil.click();await esperar(300);continue;}if(x.doc&&!x.doc.disabled&&!x.doc.readOnly&&x.doc.getClientRects().length){c=x.doc;break;}await esperar(250);}
+    if(!await prepararPessoasOCS())throw Error('Portal não inicializado. Confira competência e Prestador/Fornecedor.');
+    let c;for(let i=0;i<80;i++){const x=camposTomador();if(x.brasil&&!x.brasil.checked){x.brasil.click();await esperar(300);continue;}if(x.doc&&!x.doc.disabled&&!x.doc.readOnly&&x.doc.getClientRects().length){c=x.doc;break;}await esperar(250);}
     if(!c)throw Error('CPF/CNPJ do tomador não localizado.');
     const anterior=c.value.replace(/\D/g,'');
     const nomeAnterior=camposTomador().nome?.value.trim()||'';
