@@ -1,7 +1,7 @@
 // ==UserScript==
  // @name         NFS-e - Preenchimento Automático OCS
  // @namespace    nfse-automacao-local
- // @version      3.5.36
+ // @version      3.5.37
  // @author       Tarcísio Silveira
  // @description  Painel flutuante de emissão assistida, preenchimento sequencial e revisão obrigatória; mantém automações OCS
  // @match        https://www.nfse.gov.br/EmissorNacional/*
@@ -1813,14 +1813,17 @@
       if(!l){if(desconto){observacao=true;pendentes=[];ultimoSimples=null;}continue;}
       if(!tabela||observacao)continue;
       if(/^Desconto\b/i.test(l))throw Error('Linha de desconto não reconhecida: '+l);
-      const r=l.match(/^Caçamba\s+(?:[A-Z]{1,8}\s*-\s*\d+\s+)?\d+(?:[,.]\d+)?\s*m[³3]\s+.+?\s+(\d+(?:[,.]\d+)?)\s+R\$\s*([\d.,]+)\s+R\$\s*([\d.,]+)$/i);
+      // A descrição pode estar em outra linha, antes da linha de valores.
+      const prefixoCacamba=/^Ca[cç]amba\s+(?:[A-Z]{1,8}\s*-\s*\d+\s+)?\d+(?:[,.]\d+)?\s*m[³3](?=\s|$)/i;
+      const linhaCacamba=prefixoCacamba.test(l)|| (pendentes.some(p=>prefixoCacamba.test(p)) && /^(?:\d+\s+)?\d+(?:[,.]\d+)?\s*m[³3]\s+/i.test(l));
+      const r=linhaCacamba?l.match(/(?:^|\s)(\d+(?:[,.]\d+)?)\s+R\$\s*([\d.,]+)\s+R\$\s*([\d.,]+)$/i):null;
       const simples=!r&&!observacao?l.match(/^(?:(.+?)\s+)?(\d+(?:[,.]\d+)?)\s+R\$\s*([\d.,]+)\s+R\$\s*([\d.,]+)$/i):null;
       if(r||simples){const v=r||simples, offset=r?0:1;const q=numeroValor(v[1+offset]),u=numeroValor(v[2+offset]),t=numeroValor(v[3+offset]);if(!Number.isInteger(q)||q<1||!Number.isFinite(u)||!Number.isFinite(t)||u<0||Math.abs(q*u-t)>0.005)throw Error('Quantidade ou valor divergente.');
         if(u===0&&t===0){pendentes=[];ultimoSimples=null;continue;}
         if(r){itens.push({tipo:'remocao',endereco,quantidade:q,unitario:v[2]});ultimoSimples=null;}
         else{const titulo=[...pendentes,simples[1]].filter(Boolean).join(' ').trim();if(!titulo)throw Error('Item simples sem descrição identificada.');if(/^Caçamba\s+.*\bm3\b/i.test(titulo))throw Error('Formato de caçamba não reconhecido.');ultimoSimples={tipo:'personalizada',endereco,quantidade:q,unitario:v[3],livre:titulo};itens.push(ultimoSimples);}
         pendentes=[];somaPedido+=t;continue;}
-      if(ultimoSimples&&!observacao){ultimoSimples.livre+=' '+l;}else if(!itens.length||somaPedido===0){if(!/^COLETAS:|^A\/B\s*-|^Argamassa|^Cerâmicos|^Plástico/i.test(l))pendentes.push(l);}
+      if(ultimoSimples&&!observacao){ultimoSimples.livre+=' '+l;}else if(prefixoCacamba.test(l)||!itens.length||somaPedido===0){if(!/^COLETAS:|^A\/B\s*-|^Argamassa|^Cerâmicos|^Plástico/i.test(l))pendentes.push(l);}
       if(desconto)observacao=true;
     }fecharPedido();
     if(!itens.length||Math.abs(itens.reduce((n,i)=>n+i.quantidade*numeroValor(i.unitario),0)-numeroValor(total))>0.005)throw Error('Itens não correspondem ao total da fatura.');
@@ -1874,7 +1877,7 @@
     painel.style.cssText = 'position:fixed;right:18px;top:100px;width:450px;max-width:calc(100vw - 24px);max-height:85vh;overflow:hidden;display:flex;flex-direction:column;z-index:2147483646;background:#fff;border:1px solid #b8c6dc;border-radius:12px;box-shadow:0 12px 35px #0003;font:13px Arial,sans-serif;color:#1e293b;';
     painel.innerHTML = `
       <div data-ocs="cabecalho" style="background:#334c8e;color:#fff;padding:12px;cursor:default;flex-shrink:0;display:flex;justify-content:space-between;align-items:center;user-select:none">
-        <strong>OCS <span class="ocs-subtitle">/ Emissão rápida</span> <small>3.5.36</small></strong><span class="ocs-window-actions"><button type="button" data-ocs="alternar" title="Minimizar" aria-label="Minimizar"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/></svg></button><button type="button" data-ocs="fechar" title="Fechar e suspender automação" aria-label="Fechar e suspender automação"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 6 12 12M18 6 6 18"/></svg></button></span>
+        <strong>OCS <span class="ocs-subtitle">/ Emissão rápida</span> <small>3.5.37</small></strong><span class="ocs-window-actions"><button type="button" data-ocs="alternar" title="Minimizar" aria-label="Minimizar"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/></svg></button><button type="button" data-ocs="fechar" title="Fechar e suspender automação" aria-label="Fechar e suspender automação"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 6 12 12M18 6 6 18"/></svg></button></span>
       </div>
       <div data-ocs="progressoArea" style="padding:8px 12px;background:#f1f5f9;flex-shrink:0"><div data-ocs="progressoTexto" role="status" style="font-size:12px;margin-bottom:4px"></div><progress data-ocs="progresso" max="100" value="0" style="width:100%;height:12px;accent-color:#334c8e"></progress></div>
       <div data-ocs="corpo" style="padding:12px;display:grid;gap:8px;min-height:0;overflow-y:auto;overflow-x:hidden;flex:1 1 auto;align-content:start">
