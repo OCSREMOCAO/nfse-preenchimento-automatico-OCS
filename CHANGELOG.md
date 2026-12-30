@@ -1,5 +1,8 @@
 # Histórico de versões
 
+## 3.5.37
+- Correção do reconhecimento de caçambas com descrição dividida em várias linhas e agrupamento por endereço e valor unitário.
+
 ## 3.5.36
 - Correção da inicialização dos campos do portal antes da consulta do tomador.
 
