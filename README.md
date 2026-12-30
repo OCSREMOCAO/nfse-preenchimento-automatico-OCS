@@ -1,6 +1,6 @@
 # NFS-e OCS | Emissão Rápida
 
-![Versão](https://img.shields.io/badge/versão-3.5.37-233c70) ![Plataforma](https://img.shields.io/badge/plataforma-Tampermonkey-333333) ![Idioma](https://img.shields.io/badge/idioma-PT--BR-16834a)
+![Versão](https://img.shields.io/badge/versão-3.5.38-233c70) ![Plataforma](https://img.shields.io/badge/plataforma-Tampermonkey-333333) ![Idioma](https://img.shields.io/badge/idioma-PT--BR-16834a)
 
 Automação de preenchimento assistido de notas fiscais de serviço no Portal Nacional da NFS-e, desenvolvida para a operação da OCS Remoção de Entulhos.
 
@@ -18,7 +18,7 @@ Automação de preenchimento assistido de notas fiscais de serviço no Portal Na
 
 - Emissão em lote com tributação individual ou compartilhada.
 
-## Melhorias da versão 3.5.37
+## Melhorias da versão 3.5.38
 
 - Correção do reconhecimento de caçambas com descrição dividida em várias linhas e agrupamento por endereço e valor unitário.
 
@@ -72,3 +72,8 @@ Projeto independente, sem vínculo oficial com o Portal Nacional da NFS-e.
 4. Confira e emita manualmente cada nota, baixe o PDF e clique em **Nova NFS-e** para avançar.
 
 A fila fica no armazenamento local do navegador. Evite múltiplas abas simultâneas. Caso a fila pare, confira a emissão no portal antes de usar a recuperação manual. A emissão definitiva nunca é automática.
+
+
+## Consolidação de faturas — v3.5.38
+
+Consolidação de múltiplas faturas PDF do mesmo CNPJ em uma única NFS-e, com agrupamento de serviços por endereço e valor unitário, validação de duplicidades e confirmação única da tributação.
