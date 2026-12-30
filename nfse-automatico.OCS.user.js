@@ -1,7 +1,7 @@
 // ==UserScript==
  // @name         NFS-e - Preenchimento Automático OCS
  // @namespace    nfse-automacao-local
- // @version      3.5.37
+ // @version      3.5.38
  // @author       Tarcísio Silveira
  // @description  Painel flutuante de emissão assistida, preenchimento sequencial e revisão obrigatória; mantém automações OCS
  // @match        https://www.nfse.gov.br/EmissorNacional/*
@@ -1831,6 +1831,28 @@
     for(const [idx,i] of itens.entries()){const chave=JSON.stringify([i.tipo,normalizar(i.endereco),numeroValor(i.unitario),i.tipo==='personalizada'?idx:null]);const anterior=agrupados.get(chave);if(anterior)anterior.quantidade+=i.quantidade;else agrupados.set(chave,{...i});}
     return {id,documento,nome,municipio,itens:[...agrupados.values()],total,endCadastro:{CEP:a[3].replace(/\D/g,''),Logradouro:a[1].trim(),Numero:a[2].trim(),Municipio:a[4].trim()+'/SP'}};
   }
+  function consolidarFaturasOCS(faturas){
+    if(faturas.length<2)throw Error('Selecione pelo menos duas faturas.');
+    const primeira=faturas[0], ids=new Set(), grupos=new Map();let total=0, seq=0;
+    const chaveCadastro=x=>JSON.stringify([x.CEP,normalizar(x.Logradouro),String(x.Numero).replace(/^0+(?=\d)/,''),normalizar(x.Municipio)]);
+    for(const f of faturas){
+      if(f.documento!==primeira.documento||f.documento.length!==14)throw Error('Todas as faturas devem pertencer ao mesmo CNPJ.');
+      if(f.municipio!==primeira.municipio)throw Error('Municípios de serviço diferentes: emita notas separadas.');
+      if(chaveCadastro(f.endCadastro)!==chaveCadastro(primeira.endCadastro))throw Error('Endereços cadastrais divergentes: confira antes de consolidar.');
+      if(ids.has(f.id))throw Error('Fatura duplicada: '+f.id);ids.add(f.id);
+      const cent=Math.round(numeroValor(f.total)*100);let soma=0;
+      for(const item of f.itens){
+        const i={...item,endereco:normalizarNumeroEnderecoOCS(item.endereco)}, u=Math.round(numeroValor(i.unitario)*100);
+        if(!Number.isSafeInteger(u)||u<=0||!Number.isSafeInteger(i.quantidade)||i.quantidade<1)throw Error('Item inválido: '+f.id);
+        soma+=u*i.quantidade;
+        const chave=JSON.stringify([i.tipo,normalizar(i.endereco),u,i.tipo==='personalizada'?seq++:null]);
+        const anterior=grupos.get(chave);if(anterior)anterior.quantidade+=i.quantidade;else grupos.set(chave,i);
+      }
+      if(soma!==cent)throw Error('Total divergente: '+f.id);total+=cent;
+    }
+    if(!Number.isSafeInteger(total)||total<=0)throw Error('Total consolidado inválido.');
+    return {...primeira,id:[...ids].join(' + '),itens:[...grupos.values()],total:(total/100).toFixed(2).replace('.',','),faturas:faturas.map(f=>({id:f.id,total:f.total}))};
+  }
   async function lerPDFOCS(file,tipo){
     if(!file||file.size>20*1024*1024)throw Error('Selecione um PDF de até 20 MB.');
     const lib=globalThis.pdfjsLib;if(!lib)throw Error('Biblioteca PDF indisponível.');
@@ -1877,7 +1899,7 @@
     painel.style.cssText = 'position:fixed;right:18px;top:100px;width:450px;max-width:calc(100vw - 24px);max-height:85vh;overflow:hidden;display:flex;flex-direction:column;z-index:2147483646;background:#fff;border:1px solid #b8c6dc;border-radius:12px;box-shadow:0 12px 35px #0003;font:13px Arial,sans-serif;color:#1e293b;';
     painel.innerHTML = `
       <div data-ocs="cabecalho" style="background:#334c8e;color:#fff;padding:12px;cursor:default;flex-shrink:0;display:flex;justify-content:space-between;align-items:center;user-select:none">
-        <strong>OCS <span class="ocs-subtitle">/ Emissão rápida</span> <small>3.5.37</small></strong><span class="ocs-window-actions"><button type="button" data-ocs="alternar" title="Minimizar" aria-label="Minimizar"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/></svg></button><button type="button" data-ocs="fechar" title="Fechar e suspender automação" aria-label="Fechar e suspender automação"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 6 12 12M18 6 6 18"/></svg></button></span>
+        <strong>OCS <span class="ocs-subtitle">/ Emissão rápida</span> <small>3.5.38</small></strong><span class="ocs-window-actions"><button type="button" data-ocs="alternar" title="Minimizar" aria-label="Minimizar"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/></svg></button><button type="button" data-ocs="fechar" title="Fechar e suspender automação" aria-label="Fechar e suspender automação"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 6 12 12M18 6 6 18"/></svg></button></span>
       </div>
       <div data-ocs="progressoArea" style="padding:8px 12px;background:#f1f5f9;flex-shrink:0"><div data-ocs="progressoTexto" role="status" style="font-size:12px;margin-bottom:4px"></div><progress data-ocs="progresso" max="100" value="0" style="width:100%;height:12px;accent-color:#334c8e"></progress></div>
       <div data-ocs="corpo" style="padding:12px;display:grid;gap:8px;min-height:0;overflow-y:auto;overflow-x:hidden;flex:1 1 auto;align-content:start">
@@ -2098,22 +2120,24 @@
       agendarFluxo();
     });
     let tipoImportacao='fatura';
-    const abrirImportacao=tipo=>{if(el('importar').disabled)return;if(loteAtivo()){mensagemFluxo('Finalize ou cancele a fila antes de importar individualmente.','erro');return;}if(!location.pathname.includes('/DPS/Pessoas')||fluxoExecutando||consultaOCS||liveBusy||lerFluxo()?.ativo){mensagemFluxo('Abra uma nova DPS na etapa Pessoas antes de importar.','erro');return;}tipoImportacao=tipo;el('pdf').click();};
+    const abrirImportacao=tipo=>{if(el('importar').disabled)return;if(loteAtivo()){mensagemFluxo('Finalize ou cancele a fila antes de importar individualmente.','erro');return;}if(!location.pathname.includes('/DPS/Pessoas')||fluxoExecutando||consultaOCS||liveBusy||lerFluxo()?.ativo){mensagemFluxo('Abra uma nova DPS na etapa Pessoas antes de importar.','erro');return;}tipoImportacao=tipo;el('pdf').multiple=tipo==='consolidada';el('pdf').click();};
     el('importar').onclick=()=>abrirImportacao('fatura');
     el('importarPedido').onclick=()=>abrirImportacao('pedido');
+    const botaoConsolidar=document.createElement('button');botaoConsolidar.type='button';botaoConsolidar.textContent='Consolidar faturas';botaoConsolidar.style.cssText=el('importar').style.cssText;el('lote').after(botaoConsolidar);
+    botaoConsolidar.onclick=()=>abrirImportacao('consolidada');
     el('pdf').onchange=async()=>{
-      const file=el('pdf').files[0];el('pdf').value='';if(!file)return;
-      el('importar').disabled=true;el('importarPedido').disabled=true;el('iniciar').disabled=true;
+      const arquivos=[...el('pdf').files];el('pdf').value='';if(!arquivos.length)return;const tipo=tipoImportacao;
+      el('importar').disabled=true;el('importarPedido').disabled=true;el('iniciar').disabled=true;el('lote').disabled=true;botaoConsolidar.disabled=true;
       try{
-        progressoOCS(5,'Lendo documento PDF...');const x=await lerPDFOCS(file,tipoImportacao);await aplicarImportacao(x);
-      }catch(e){pararFluxo('Importação: '+e.message);}finally{el('importar').disabled=false;el('importarPedido').disabled=false;el('iniciar').disabled=false;}
+        let x;if(tipo==='consolidada'){const faturas=[];for(const [i,file] of arquivos.entries()){progressoOCS(5,`Lendo fatura ${i+1}/${arquivos.length}: ${file.name}`);try{faturas.push(await lerPDFOCS(file,'fatura'));}catch(e){throw Error(file.name+': '+e.message);}}x=consolidarFaturasOCS(faturas);}else{progressoOCS(5,'Lendo documento PDF...');x=await lerPDFOCS(arquivos[0],tipo);}await aplicarImportacao(x);
+      }catch(e){pararFluxo('Importação: '+e.message);}finally{el('importar').disabled=false;el('importarPedido').disabled=false;el('iniciar').disabled=false;el('lote').disabled=false;botaoConsolidar.disabled=false;}
     };
     async function aplicarImportacao(x,tributacao=null){
         let resposta=tributacao;
         if(!resposta){
         const dlg=document.createElement('dialog');dlg.style.cssText='border:0;border-radius:14px;padding:24px;max-width:90vw;width:420px;z-index:2147483647;font:14px system-ui';
         dlg.innerHTML='<form method="dialog"><h3>Confirmar tributação</h3><p data-resumo></p><label>Retenção de ISS pelo tomador<select required name="ret"><option value="">Selecione</option><option value="sim">Sim</option><option value="nao">Não</option></select></label><p><label>Alíquota ISS (%) <input required name="iss" inputmode="decimal"></label></p><p><label>Alíquota Simples (%) <input required name="sn" inputmode="decimal"></label></p><button value="ok">Confirmar e preencher</button> <button value="cancel" formnovalidate>Cancelar</button></form>';
-        dlg.querySelector('[data-resumo]').textContent=x.id+' · '+x.nome+' · R$ '+x.total; if(x.tipoDocumento==='pedido'){const aviso=document.createElement('p');aviso.textContent='Confirme que o endereço do comprovante corresponde ao local do serviço e que o pedido pode ser faturado.';dlg.querySelector('[data-resumo]').after(aviso);} if(x.itens.some(i=>i.tipo==='personalizada')){const aviso=document.createElement('p');aviso.textContent='Item personalizado: confirme se o código de serviço 07.09.01 é aplicável antes de continuar. Se não for, cancele e revise a classificação manualmente.';dlg.querySelector('[data-resumo]').after(aviso);}
+        dlg.querySelector('[data-resumo]').textContent=x.id+' · '+x.nome+' · R$ '+x.total;if(x.faturas){const aviso=document.createElement('p');aviso.textContent=x.faturas.length+' faturas em uma única NFS-e. Confirme que ainda não foram faturadas e que possuem competência e tributação compatíveis. '+x.faturas.map(f=>f.id+' (R$ '+f.total+')').join('; ');dlg.querySelector('[data-resumo]').after(aviso);} if(x.tipoDocumento==='pedido'){const aviso=document.createElement('p');aviso.textContent='Confirme que o endereço do comprovante corresponde ao local do serviço e que o pedido pode ser faturado.';dlg.querySelector('[data-resumo]').after(aviso);} if(x.itens.some(i=>i.tipo==='personalizada')){const aviso=document.createElement('p');aviso.textContent='Item personalizado: confirme se o código de serviço 07.09.01 é aplicável antes de continuar. Se não for, cancele e revise a classificação manualmente.';dlg.querySelector('[data-resumo]').after(aviso);}
         const form=dlg.querySelector('form'),t=taxasOCS();form.elements.iss.value=t.iss?.[x.municipio]||'';form.elements.sn.value=t.simples||'';
         document.body.append(dlg);resposta=await new Promise(resolve=>{dlg.addEventListener('close',()=>resolve(dlg.returnValue==='ok'?{iss:form.elements.ret.value==='sim',taxaISS:form.elements.iss.value,simples:form.elements.sn.value}:null),{once:true});dlg.showModal();});dlg.remove();}
         if(!resposta)return false;
