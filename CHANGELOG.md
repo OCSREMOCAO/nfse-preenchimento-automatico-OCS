@@ -1,5 +1,8 @@
 # Histórico de versões
 
+## 3.5.38
+- Consolidação de múltiplas faturas PDF do mesmo CNPJ em uma única NFS-e, com agrupamento de serviços por endereço e valor unitário, validação de duplicidades e confirmação única da tributação.
+
 ## 3.5.37
 - Correção do reconhecimento de caçambas com descrição dividida em várias linhas e agrupamento por endereço e valor unitário.
 
